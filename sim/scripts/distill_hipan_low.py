@@ -34,6 +34,10 @@ ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--task", default="Go2-HiPAN-Low", help="env of the teacher (e.g. Go2-HiPAN-Low-V3 for its randomization)")
 ap.add_argument("--no_contact", action="store_true",
                 help="zero the 4 foot-contact entries (36:40) of the student input: the real foot_force zero drifts")
+ap.add_argument("--low_weight", type=float, default=0.0,
+                help="extra loss weight on robots commanded below 0.18 m (students fell 17-24 %% at 0.12 m rough vs teacher 5 %%)")
+ap.add_argument("--contact_noise", action="store_true",
+                help="real-like foot-contact faults (go2_lab/contact_noise.py) on the student input instead of zeroing it")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -76,35 +80,46 @@ with launch_simulation(cfg, args):
     opt = torch.optim.Adam(net.parameters(), 1e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.iters, 1e-4)
     hist = History(n, dev, d=D)
+    cn = None
+    if args.contact_noise:
+        from go2_lab.contact_noise import ContactNoise
+
+        cn = ContactNoise(u)
     print(f"student obs {D}, history {H}, estimate {EST}, envs {n}, delay 0-{args.delay_max * 5} ms", flush=True)
 
     def save(path, it):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        torch.save({"student": net.state_dict(), "teacher": args.teacher, "iters": it, "obs_dim": D, "history": H, "no_contact": bool(args.no_contact),
+        torch.save({"student": net.state_dict(), "teacher": args.teacher, "iters": it, "obs_dim": D, "history": H, "no_contact": bool(args.no_contact), "contact_noise": bool(args.contact_noise), "low_weight": args.low_weight,
                     "est": EST, "delay_max_ms": args.delay_max * 5}, path)
 
     t0 = time.time()
     for it in range(args.iters):
         beta = max(0.0, 1 - it / args.beta_iters)
-        X, A, M, fell = [], [], [], 0
+        X, A, M, W, fell = [], [], [], [], 0
         with torch.no_grad():
             for _ in range(args.steps):
                 so = obs["student"].clone()
                 if args.no_contact:
                     so[:, 36:40] = 0.0
+                elif cn is not None:
+                    so[:, 36:40] = cn()
                 h = hist.push(so)
                 a_t = teach(obs).clone()
                 m_t = motion_state(u).clone()
                 a_s, _ = net(h)
                 X.append(h); A.append(a_t); M.append(m_t)
+                W.append(1.0 + args.low_weight * (u.command_manager.get_command("base_height")[:, 0] < 0.18).float())
                 use_t = torch.rand(n, 1, device=dev) < beta
                 obs, _, done, _ = venv.step(torch.where(use_t, a_t, a_s))
                 hist.reset(done)
+                if cn is not None:
+                    cn.reset(done.bool())
                 fell += int(u.termination_manager.terminated.sum())
         la = lm = 0.0
         for t in torch.randperm(args.steps).tolist():
             a, m = net(X[t])
-            l1, l2 = (a - A[t]).pow(2).mean(), (m - M[t]).pow(2).mean()
+            w = W[t] / W[t].mean()
+            l1, l2 = ((a - A[t]).pow(2).mean(1) * w).mean(), ((m - M[t]).pow(2).mean(1) * w).mean()
             opt.zero_grad(); (l1 + l2).backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0); opt.step()
             la += l1.item() / args.steps; lm += l2.item() / args.steps

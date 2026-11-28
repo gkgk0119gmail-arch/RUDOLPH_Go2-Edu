@@ -19,6 +19,8 @@
 #include <sched.h>
 #include <time.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -156,6 +158,16 @@ class HipanLowNode : public rclcpp::Node {
     contact_thr_ = declare_parameter<double>("contact_thr", 20.0);  // until calibrated
     contact_margin_ = declare_parameter<double>("contact_margin", 5.0);  // per-foot threshold = lying baseline + margin
     thr_.fill(contact_thr_);
+    // use_contact=false: the student was distilled without contacts (v3, --no_contact): feed zeros at obs 36:40
+    use_contact_ = declare_parameter<bool>("use_contact", true);
+    jl_soft_ = declare_parameter<double>("joint_limit_soft", 0.05);   // rad past the limit: counted
+    jl_hard_ = declare_parameter<double>("joint_limit_hard", 0.20);   // rad past the limit: stand at once
+    jl_max_ticks_ = declare_parameter<int>("joint_limit_ticks", 5);   // ticks past soft in a row: stand
+    // contact_adapt: re-fit each foot's threshold while walking from its own raw range over the last 2 s
+    // (the zero offset drifts between sessions; 2026-11-26 RL read "air" 71-77 % of the time while carrying the most load)
+    adapt_ = declare_parameter<bool>("contact_adapt", false);  // off: replay on 11-26 logs did not help (the raw spread is real load)
+    adapt_frac_ = declare_parameter<double>("contact_adapt_frac", 0.35);  // thr = p10 + frac * (p90 - p10)
+    adapt_span_ = declare_parameter<double>("contact_adapt_min_span", 15.0);  // p90 - p10 needed (= the foot did lift)
     h_default_ = declare_parameter<double>("h_default", 0.30);
     ramp_s_ = declare_parameter<double>("ramp_s", 3.0);
     stand_kp_ = declare_parameter<double>("stand_kp", 50.0);  // RAMP/HOLD gains (stand up from lying, Unitree example)
@@ -276,6 +288,7 @@ class HipanLowNode : public rclcpp::Node {
       raw[k] = ls.foot_force[hipan::kFootSdkToPolicy[k]];
       contact[k] = raw[k] > thr_[k] ? 1.f : 0.f;
     }
+    if (adapt_ && state_ == POLICY) adapt_contact(raw);
     hipan::roll_pitch(ls.imu_state.quaternion[0], ls.imu_state.quaternion[1], ls.imu_state.quaternion[2],
                       ls.imu_state.quaternion[3], roll, pitch);
     for (int i = 0; i < 3; ++i) gyro[i] = ls.imu_state.gyroscope[i];
@@ -326,11 +339,28 @@ class HipanLowNode : public rclcpp::Node {
       else if (age > state_timeout_) damp("lowstate timeout");
       else if (live_ && (std::abs(roll) > max_tilt_ || std::abs(pitch) > max_tilt_)) damp("tilt");
       else if (live_ && (state_ == HOLD || state_ == POLICY)) {  // lying pose sits on the calf stop
-        for (int i = 0; i < 12; ++i)
-          if (q[i] < hipan::kQMin[i] - 0.05f || q[i] > hipan::kQMax[i] + 0.05f) {
+        // 2026-11-27: a fast swing (calf -23 rad/s at 0.18 m, 0.6 m/s + turn) overshot the calf limit by 0.06 rad
+        // for one tick and the damp dropped the walking robot. While walking: brief overshoot is tolerated, a large
+        // (> jl_hard) or lasting (> jl_soft for jl_ticks) one makes the robot stand (ramp to the default pose).
+        float worst = 0.f;
+        int wj = 0;
+        for (int i = 0; i < 12; ++i) {
+          const float over = std::max(hipan::kQMin[i] - q[i], q[i] - hipan::kQMax[i]);
+          if (over > worst) worst = over, wj = i;
+        }
+        jl_ticks_ = worst > jl_soft_ ? jl_ticks_ + 1 : 0;
+        if (worst > jl_soft_)
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 500, "joint %d past its limit by %.3f rad", wj, worst);
+        if (worst > jl_hard_ || jl_ticks_ >= jl_max_ticks_) {
+          if (state_ == POLICY) {
+            RCLCPP_ERROR(get_logger(), "joint %d limit (%.3f rad over, %d ticks): stop walking and stand", wj, worst,
+                         jl_ticks_);
+            begin_ramp(q, pol_->default_q, back_s_, HOLD, t);
+          } else {
             damp("joint limit");
-            break;
           }
+          jl_ticks_ = 0;
+        }
       }
     }
     if (calib_n_ >= 0 && live_ && state_ == RAMP && after_ramp_ == HOLD && t - ramp_t0_ < 0.4) {
@@ -393,7 +423,7 @@ class HipanLowNode : public rclcpp::Node {
       for (int i = 0; i < 12; ++i) obs[k++] = q[i] - pol_->default_q[i];
       for (int i = 0; i < 12; ++i) obs[k++] = dq[i] * 0.05f;
       for (int i = 0; i < 12; ++i) obs[k++] = fp[i];
-      for (int i = 0; i < 4; ++i) obs[k++] = contact[i];
+      for (int i = 0; i < 4; ++i) obs[k++] = use_contact_ ? contact[i] : 0.f;
       obs[k++] = roll;
       obs[k++] = pitch;
       for (int i = 0; i < 3; ++i) obs[k++] = gyro[i] * 0.25f;
@@ -404,6 +434,8 @@ class HipanLowNode : public rclcpp::Node {
       for (int i = 0; i < 12; ++i) {
         last_action_[i] = action[i];
         target[i] = pol_->offset[i] + pol_->scale[i] * action[i];
+        // keep the PD target inside the joint range (the policy asked for calf -2.77 < -2.72 before the trip)
+        target[i] = std::max(hipan::kQMin[i] + 0.02f, std::min(hipan::kQMax[i] - 0.02f, target[i]));
       }
     } else {
       obs.setZero();
@@ -560,6 +592,36 @@ class HipanLowNode : public rclcpp::Node {
   bool sit_phase2_ = false;
   bool manual_ = false;
   std::array<float, 4> thr_{}, calib_sum_{};
+  bool use_contact_ = true, adapt_ = true;
+  double jl_soft_ = 0.05, jl_hard_ = 0.20;
+  int jl_max_ticks_ = 5, jl_ticks_ = 0;
+  double adapt_frac_ = 0.35, adapt_span_ = 15.0;
+  static constexpr int kWin = 100;  // 2 s at 50 Hz
+  std::array<std::array<float, kWin>, 4> win_{};
+  int win_n_ = 0, win_i_ = 0;
+
+  void adapt_contact(const float* raw) {
+    for (int k = 0; k < 4; ++k) win_[k][win_i_] = raw[k];
+    win_i_ = (win_i_ + 1) % kWin;
+    if (win_n_ < kWin) ++win_n_;
+    if (win_n_ < kWin || win_i_ % 25) return;  // full window, refit every 0.5 s
+    float nt[4];
+    bool changed = false;
+    for (int k = 0; k < 4; ++k) {
+      std::array<float, kWin> w = win_[k];
+      std::nth_element(w.begin(), w.begin() + kWin / 10, w.end());
+      const float lo = w[kWin / 10];
+      std::nth_element(w.begin(), w.begin() + kWin * 9 / 10, w.end());
+      const float hi = w[kWin * 9 / 10];
+      nt[k] = thr_[k];
+      if (hi - lo >= adapt_span_) nt[k] = std::max<float>(lo + adapt_frac_ * (hi - lo), 8.f);  // else: standing, keep
+      if (std::abs(nt[k] - thr_[k]) > 3.f) changed = true;
+      thr_[k] = 0.7f * thr_[k] + 0.3f * nt[k];
+    }
+    if (changed)
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000, "contact thresholds adapted: FL %.1f FR %.1f RL %.1f RR %.1f",
+                           thr_[0], thr_[1], thr_[2], thr_[3]);
+  }
   int calib_n_ = 0;
   double contact_margin_ = 5.0;
   State state_ = WAIT;

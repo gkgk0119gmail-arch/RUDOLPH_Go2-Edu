@@ -1,0 +1,219 @@
+{
+ "ckpt": "logs/rsl_rl/hipan_low/2026-11-25_10-44-34_teacher_ft2/model_9998.pt",
+ "student": null,
+ "delay_ms": 0,
+ "contact": "clean",
+ "rough": true,
+ "rows": [
+  {
+   "height_cmd": 0.36,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.355,
+   "roll": 0.027,
+   "speed": 0.345
+  },
+  {
+   "height_cmd": 0.32,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.325,
+   "roll": 0.026,
+   "speed": 0.295
+  },
+  {
+   "height_cmd": 0.28,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.286,
+   "roll": 0.02,
+   "speed": 0.324
+  },
+  {
+   "height_cmd": 0.24,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.245,
+   "roll": -0.002,
+   "speed": 0.222
+  },
+  {
+   "height_cmd": 0.2,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.203,
+   "roll": -0.008,
+   "speed": 0.198
+  },
+  {
+   "height_cmd": 0.16,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.163,
+   "roll": -0.011,
+   "speed": 0.18
+  },
+  {
+   "height_cmd": 0.12,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.062,
+   "height": 0.126,
+   "roll": -0.005,
+   "speed": 0.121
+  },
+  {
+   "height_cmd": 0.36,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.35,
+   "roll": 0.46,
+   "speed": 0.274
+  },
+  {
+   "height_cmd": 0.32,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.321,
+   "roll": 0.478,
+   "speed": 0.288
+  },
+  {
+   "height_cmd": 0.28,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.286,
+   "roll": 0.485,
+   "speed": 0.291
+  },
+  {
+   "height_cmd": 0.24,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.249,
+   "roll": 0.487,
+   "speed": 0.24
+  },
+  {
+   "height_cmd": 0.2,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.212,
+   "roll": 0.476,
+   "speed": 0.211
+  },
+  {
+   "height_cmd": 0.16,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.062,
+   "height": 0.169,
+   "roll": 0.438,
+   "speed": 0.118
+  },
+  {
+   "height_cmd": 0.12,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.094,
+   "height": 0.137,
+   "roll": 0.353,
+   "speed": 0.103
+  },
+  {
+   "height_cmd": 0.36,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.348,
+   "roll": 0.179,
+   "speed": 0.298
+  },
+  {
+   "height_cmd": 0.32,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.319,
+   "roll": 0.287,
+   "speed": 0.299
+  },
+  {
+   "height_cmd": 0.28,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.283,
+   "roll": 0.455,
+   "speed": 0.317
+  },
+  {
+   "height_cmd": 0.24,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.245,
+   "roll": 0.471,
+   "speed": 0.322
+  },
+  {
+   "height_cmd": 0.2,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.204,
+   "roll": 0.119,
+   "speed": 0.282
+  },
+  {
+   "height_cmd": 0.16,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.016,
+   "height": 0.162,
+   "roll": -0.017,
+   "speed": 0.186
+  },
+  {
+   "height_cmd": 0.12,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.125,
+   "height": 0.127,
+   "roll": -0.078,
+   "speed": 0.033
+  }
+ ]
+}

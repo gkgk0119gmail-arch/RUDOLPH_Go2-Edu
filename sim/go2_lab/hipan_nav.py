@@ -126,6 +126,8 @@ class NavState:
         self.fresh = torch.ones(n, dtype=torch.bool, device=dev)
         self.final_only = False                      # evaluation / student: no sub-goals
         self.goal_override = None                    # [n, 2] world goal set from outside (goal selector)
+        self.carrot_m = 0.0                          # > 0: observed goal = reference path point this far ahead of the
+        self.cidx = torch.zeros(n, dtype=torch.long, device=dev)  # robot (the real planner's carrot); arrival
         self.stats = dict(success=0.0, final=0.0, d=1.0)
 
     # ---- tasks
@@ -160,6 +162,7 @@ class NavState:
             self.d[ids] = 1e3
         self.arc[ids] = torch.minimum(self.d[ids], self.len[self.task[ids]])
         self.success[ids] = False
+        self.cidx[ids] = 0
         self.t[ids] = 0
         L = self.len[self.task[ids]]
         self.limit[ids] = ((10.0 + 3.0 * L) / self.env.step_dt).long()
@@ -174,6 +177,7 @@ class NavState:
         k = torch.randint(0, self.per, (len(ids),), device=self.dev)
         self.task[ids] = self.tile[ids] * self.per + k
         self.arc[ids] = self.len[self.task[ids]]
+        self.cidx[ids] = 0
         L = (self.goal_w()[ids] - self.env.scene["robot"].data.root_pos_w.torch[ids, :2]).norm(dim=1) * 1.5
         self.limit[ids] = self.t[ids] + ((10.0 + 3.0 * L) / self.env.step_dt).long()
 
@@ -199,9 +203,24 @@ class NavState:
         return near & final
 
     # ---- observations / rewards helpers
+    def carrot_w(self):
+        """Reference-path point carrot_m ahead of the closest path point to the robot (progress never goes back);
+        still checked against the final goal for arrival. Stands in for deploy/clearance_map.py's planner."""
+        pos = self.env.scene["robot"].data.root_pos_w.torch[:, :2]
+        P = self.pts[self.task]                                         # [n, 200, 2]
+        last = (self.len[self.task] / 0.1).round().long().clamp(0, P.shape[1] - 1)
+        k = torch.arange(P.shape[1], device=self.dev)[None]
+        d = (P - pos[:, None]).norm(dim=2) + 1e3 * (k > last[:, None]).float()
+        d = d + 1e3 * ((k < self.cidx[:, None]) | (k > self.cidx[:, None] + 30)).float()  # 0-3 m ahead of the progress
+                                                                                          # (no jump across a U-turn)
+        self.cidx = torch.maximum(self.cidx, d.argmin(1))
+        i = torch.minimum(self.cidx + int(round(self.carrot_m / 0.1)), last)
+        return P[torch.arange(self.n, device=self.dev), i]
+
     def goal_feat(self):
         r = self.env.scene["robot"].data
-        g = self.goal_w() - r.root_pos_w.torch[:, :2]
+        goal = self.carrot_w() if self.carrot_m > 0 and self.goal_override is None and self.final_only else self.goal_w()
+        g = goal - r.root_pos_w.torch[:, :2]
         yaw = r.heading_w.torch
         c, s = torch.cos(yaw), torch.sin(yaw)
         x, y = c * g[:, 0] + s * g[:, 1], -s * g[:, 0] + c * g[:, 1]

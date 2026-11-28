@@ -498,6 +498,64 @@ class HipanLowV3EnvCfg(HipanLowFTEnvCfg):
         self.events.motor.params["damping_distribution_params"] = (0.75, 1.25)
 
 
+def feet_air_time_pos_hgate(env, command_name, sensor_cfg: SceneEntityCfg, threshold: float, cap: float = 0.3,
+                            h_zero: float = 0.12, h_full: float = 0.20):
+    """feet_air_time_pos scaled by the commanded body height: 0 at h <= h_zero, 1 at h >= h_full (a crouched body has
+    no room to lift the feet; v3 fell more than ft2 only at 0.12 m on stairs)."""
+    h = env.command_manager.get_command("base_height")[:, 0]
+    w = ((h - h_zero) / (h_full - h_zero)).clamp(0.0, 1.0)
+    return feet_air_time_pos(env, command_name, sensor_cfg, threshold, cap) * w
+
+
+@configclass
+class HipanLowV4EnvCfg(HipanLowV3EnvCfg):
+    """Fine-tune from teacher_v3 with ONE change: the air-time reward fades out below 0.20 m commanded height.
+    Gait diagnosis 2026-11-27 (results/hipan_low/gait/big_*): v3 vs ft2 at 0.12 m on rough terrain 9.8 vs 6.3 %
+    falls, all of it on stairs (13 vs 4 %) and inverted stairs (18 vs 8 %); flat / slope 0 %, holes / rough equal."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.commands.base_height.curriculum = False  # range already learnt to 0.12 m (v3 reached it in ~400 it)
+        self.rewards.feet_air_time.func = feet_air_time_pos_hgate
+
+
+def feet_stance_long(env, command_name, sensor_cfg: SceneEntityCfg, max_s: float = 0.4, cap: float = 1.0,
+                     tall_gain: float = 2.0):
+    """Penalty: sum over feet of clip(contact time - max_s, 0, cap) while moving or turning. Real Go2 2026-11-27 (v3c)
+    and sim: turning in place, the inner front foot stayed planted 80-88 % of the time (lifted 1.25/s vs 2-2.8/s for
+    the rear feet) and the body nearly tipped over it. Air-time rewards long swings but nothing punished long stances."""
+    cs = env.scene.sensors[sensor_cfg.name]
+    ct = _t(cs.data.current_contact_time)[:, sensor_cfg.body_ids]
+    cmd = env.command_manager.get_command(command_name)
+    moving = (cmd[:, :2].norm(dim=1) > 0.1) | (cmd[:, 2].abs() > 0.2)
+    # x1 up to 0.24 m, x(1 + tall_gain) at 0.36 m: real v3c turned fine crouched but nearly tipped standing tall
+    # (high CoM, same late front-foot lift); sim v3c 0.36 m turn: FL contact 0.86 vs FR 0.66
+    h = env.command_manager.get_command("base_height")[:, 0]
+    tall = 1.0 + tall_gain * ((h - 0.24) / 0.12).clamp(0.0, 1.0)
+    return (ct - max_s).clamp(0.0, cap).sum(1) * moving.float() * tall
+
+
+@configclass
+class HipanLowV5EnvCfg(HipanLowV4EnvCfg):
+    """Fine-tune from teacher_v4 with ONE change: penalty on a foot planted > 0.4 s while moving / turning (x3 at 0.36 m)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards.stance_long = RewTerm(func=feet_stance_long, weight=-0.3, params={
+            "command_name": "base_velocity", "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET)})
+
+
+@configclass
+class HipanLowV6EnvCfg(HipanLowV5EnvCfg):
+    """Fine-tune from teacher_v5 with ONE change: stance_long weight -0.3 -> -1.5. V5 (11-28) fixed the right turn's
+    inner front foot at 0.36 m (FR planted > 0.4 s: 0.51 -> 0.20) but not the left turn's (FL 0.51 -> 0.45; FL is also
+    the longest stance turning right), and the term only reached -0.005 per step in training."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards.stance_long.weight = -1.5
+
+
 @configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):

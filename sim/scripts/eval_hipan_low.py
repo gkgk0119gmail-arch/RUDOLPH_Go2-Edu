@@ -23,6 +23,8 @@ ap.add_argument("--per", type=int, default=16)
 ap.add_argument("--seconds", type=float, default=8.0)
 ap.add_argument("--rough", action="store_true", help="training terrain mix instead of a plane")
 ap.add_argument("--student", help="HiPAN student weights; --ckpt is then only used to build the runner")
+ap.add_argument("--contact", default="clean", choices=["clean", "noisy", "rl_weak"],
+                help="student foot-contact input: perfect, randomized real-like faults, or the 2026-11-26 weak-RL fault")
 ap.add_argument("--delay_ms", type=int, default=0, help="fixed control delay (multiple of 5 ms)")
 add_launcher_args(ap)
 args = ap.parse_args()
@@ -70,12 +72,20 @@ with launch_simulation(cfg, args):
         net = HipanStudent(d=ck["obs_dim"]).to(dev).eval()
         net.load_state_dict(ck["student"])
         hist = History(n, dev, d=ck["obs_dim"])
+        cn = None
+        if args.contact != "clean":
+            from go2_lab.contact_noise import ContactNoise
+
+            cn = ContactNoise(u, mode=args.contact)
 
         def policy(o):  # noqa: F811
             so = o["student"]
             if ck.get("no_contact", False):
                 so = so.clone()
                 so[:, 36:40] = 0.0
+            elif cn is not None:
+                so = so.clone()
+                so[:, 36:40] = cn()
             return net(hist.push(so))[0]
     idx = torch.arange(n, device=dev)
     hc = torch.tensor(HEIGHTS, device=dev)[(idx // args.per) % len(HEIGHTS)]
@@ -118,6 +128,6 @@ with launch_simulation(cfg, args):
             print(rows[-1], flush=True)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, delay_ms=args.delay_ms,
+        Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, delay_ms=args.delay_ms, contact=args.contact,
                                                   rough=args.rough, rows=rows), indent=1))
     env.close()

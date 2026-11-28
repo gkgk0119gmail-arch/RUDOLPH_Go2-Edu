@@ -20,6 +20,8 @@ from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Float32MultiArray
+from nav_msgs.msg import OccupancyGrid, Path as PathMsg
+from sensor_msgs.msg import PointCloud2
 
 from hipan_nav_policy import DepthConverter, HipanNavPolicy, goal_feature
 
@@ -30,6 +32,11 @@ ap.add_argument("--live", action="store_true")
 ap.add_argument("--v_des", type=float, default=0.5, help="desired speed input (sim: 0.3-0.8 per episode)")
 ap.add_argument("--real_pitch", type=float, default=11.6, help="measured D435i pitch down (deg)")
 ap.add_argument("--depth_topic", default="/camera/depth/image_rect_raw")
+# global path (deploy/clearance_map.py): FAST-LIO cloud -> cleaned 2.5D clearance map -> Dijkstra -> carrot waypoint.
+# The student then gets a goal 2 m ahead on the path (as the teacher's PGCL sub-goals), not the far final goal.
+ap.add_argument("--planner", action="store_true", help="follow a planned path (needs /cloud_registered)")
+ap.add_argument("--carrot", type=float, default=2.0, help="waypoint distance along the path [m]")
+ap.add_argument("--map_size", type=float, default=80.0, help="planning map square around the start [m]")
 # Optional safety envelope, OFF by default: the student is run exactly as trained. (First live run: it asked for
 # 0.9 m/s + yaw / side-step / height / roll changes and the low-level policy lost balance; the fix belongs in training,
 # not here.) If enabled, the clipped / smoothed command is what runs AND what the student sees as its previous command.
@@ -46,17 +53,38 @@ HI = np.array([args.vx[1], args.vy, args.wz, args.h[1], args.roll], np.float32)
 pol = HipanNavPolicy(args.weights)
 rclpy.init()
 node = rclpy.create_node("hipan_nav")
-S = dict(odom=None, odom_t=0.0, depth=None, depth_t=0.0, dbg=None, dbg_t=0.0, K=None, goal=None)
+S = dict(odom=None, odom_t=0.0, depth=None, depth_t=0.0, depth_stamp=0.0, dbg=None, dbg_t=0.0, K=None, goal=None)
+
+
+PL = None
+if args.planner:
+    from clearance_map import LivePlanner
+
+    PL = LivePlanner(size_m=args.map_size, carrot_m=args.carrot)
 
 
 def on_odom(m):
     p, q = m.pose.pose.position, m.pose.pose.orientation
     yaw = np.arctan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
     S["odom"], S["odom_t"] = (p.x, p.y, yaw), time.time()
+    if PL is not None:
+        # floor under the robot = body z - the low policy's own base-height estimate (debug est[3])
+        h = float(S["dbg"][9]) if S["dbg"] is not None and S["dbg"][9] > 0.05 else None
+        PL.set_pose(p.x, p.y, p.z, yaw, None if h is None else p.z - h)
+
+
+def on_cloud(m):
+    off = {f.name: f.offset for f in m.fields}
+    dt = np.dtype({"names": ["x", "y", "z"], "formats": ["<f4"] * 3,
+                   "offsets": [off["x"], off["y"], off["z"]], "itemsize": m.point_step})
+    a = np.frombuffer(bytes(m.data), dt, count=m.width * m.height)
+    xyz = np.stack([a["x"], a["y"], a["z"]], 1)
+    PL.push_scan(xyz[np.isfinite(xyz).all(1)])
 
 
 def on_depth(m):
     S["depth"], S["depth_t"] = np.frombuffer(bytes(m.data), np.uint16).reshape(m.height, m.width), time.time()
+    S["depth_stamp"] = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9  # camera capture time (driver clock)
 
 
 def on_dbg(m):
@@ -70,6 +98,8 @@ def on_info(m):
 
 def on_goal(m):
     S["goal"] = (m.pose.position.x, m.pose.position.y)
+    if PL is not None:
+        PL.set_goal(S["goal"])
     pol.reset()
     node.get_logger().info("new goal from rviz: (%.2f, %.2f)" % S["goal"])
 
@@ -80,6 +110,36 @@ node.create_subscription(Float32MultiArray, "/hipan/debug", on_dbg, 10)
 node.create_subscription(CameraInfo, "/camera/depth/camera_info", on_info, 2)
 node.create_subscription(PoseStamped, "/goal_pose", on_goal, 2)
 pub = node.create_publisher(Float32MultiArray, "/hipan/cmd" if args.live else "/hipan/cmd_shadow", 10)
+if PL is not None:
+    node.create_subscription(PointCloud2, "/cloud_registered", on_cloud, 5)
+    pub_path = node.create_publisher(PathMsg, "/hipan/path", 2)
+    pub_cmap = node.create_publisher(OccupancyGrid, "/hipan/clearance", 1)
+
+
+def publish_plan(path_xy):
+    """rviz: /hipan/path, and /hipan/clearance (block 100, creep 60, free 0, unknown -1) every ~2 s."""
+    from geometry_msgs.msg import PoseStamped as PS
+
+    msg = PathMsg()
+    msg.header.frame_id, msg.header.stamp = "camera_init", node.get_clock().now().to_msg()
+    for x, y in path_xy[::3]:
+        ps = PS()
+        ps.header = msg.header
+        ps.pose.position.x, ps.pose.position.y, ps.pose.orientation.w = float(x), float(y), 1.0
+        msg.poses.append(ps)
+    pub_path.publish(msg)
+    if PL.cls is not None and n % 20 == 0:
+        g = PL.grid
+        om = OccupancyGrid()
+        om.header = msg.header
+        h_, w_ = PL.cls.shape
+        r0_, c0_ = PL.cls_off
+        om.info.resolution, om.info.width, om.info.height = float(g.res), w_, h_
+        om.info.origin.position.x = float(g.x0 + c0_ * g.res)
+        om.info.origin.position.y = float(g.y0 + r0_ * g.res)
+        om.info.origin.orientation.w = 1.0
+        om.data = np.array([100, 60, 0, -1], np.int8)[PL.cls].reshape(-1).tolist()
+        pub_cmap.publish(om)
 
 t0 = time.time()
 while (S["K"] is None or S["odom"] is None or S["dbg"] is None) and time.time() - t0 < 10:
@@ -93,12 +153,15 @@ if args.goal:
     px, py, yaw = S["odom"]
     gx, gy = args.goal
     S["goal"] = (px + np.cos(yaw) * gx - np.sin(yaw) * gy, py + np.sin(yaw) * gx + np.cos(yaw) * gy)
+    if PL is not None:
+        PL.set_goal(S["goal"])
 node.get_logger().info("%s  depth %dx%d -> 64x112 (pad %d rows)  goal %s" % (
     "LIVE -> /hipan/cmd" if args.live else "SHADOW -> /hipan/cmd_shadow", w, h, conv.pad_rows, S["goal"]))
 
 stand = pol.c_nom.copy()
 c_prev = stand.copy()
-log = {k: [] for k in ("t", "depth", "x", "a", "raw_cmd", "cmd", "pose", "dist", "state")}
+log = {k: [] for k in ("t", "depth", "x", "a", "raw_cmd", "cmd", "pose", "dist", "state", "lat", "carrot")}
+# lat [ms]: capture->received, received->used (age at this tick), compute (depth convert + policy) -> publish
 next_t = time.time()
 n = 0
 try:
@@ -121,10 +184,22 @@ try:
             n += 1
             continue
         px, py, yaw = S["odom"]
-        gf, dist = goal_feature(S["goal"][0], S["goal"][1], px, py, yaw)
+        _, dist = goal_feature(S["goal"][0], S["goal"][1], px, py, yaw)  # arrival: the final goal
+        tgt = S["goal"]
+        if PL is not None:
+            c_xy, path_xy, age = PL.get()
+            if c_xy is not None and age < 3.0:
+                tgt = c_xy
+                publish_plan(path_xy)
+            elif n % 10 == 0:
+                node.get_logger().warn("no path (%s, %d fails): heading for the goal directly" % (
+                    "stale %.1fs" % age if np.isfinite(age) else "none yet", PL.fails))
+        gf, _ = goal_feature(tgt[0], tgt[1], px, py, yaw)
         if dist < 0.25:
             node.get_logger().info("ARRIVED (%.2f m)" % dist)
             S["goal"] = None
+            if PL is not None:
+                PL.set_goal(None)
             pol.reset()
             pub.publish(Float32MultiArray(data=stand.tolist()))
             continue
@@ -133,17 +208,25 @@ try:
         low_obs[57:62] = c_prev  # the command being executed (= the nav's own previous command)
         est = d[6:11]
         x = np.concatenate([low_obs, gf, [args.v_des], est]).astype(np.float32)
+        t_in, d_rx, d_st = time.time(), S["depth_t"], S["depth_stamp"]
         depth = conv(S["depth"])
         a = pol.step(depth, x)
         raw_cmd = pol.to_command(a)
         cmd = np.clip(c_prev + args.smooth * (np.clip(raw_cmd, LO, HI) - c_prev), LO, HI)
         pub.publish(Float32MultiArray(data=cmd.tolist()))
+        t_out = time.time()
+        lat = [(d_rx - d_st) * 1e3, (t_in - d_rx) * 1e3, (t_out - t_in) * 1e3]
         c_prev = cmd.astype(np.float32)
         for k, v in (("t", now), ("depth", (depth * 255).astype(np.uint8)), ("x", x), ("a", a), ("raw_cmd", raw_cmd), ("cmd", cmd),
-                     ("pose", [px, py, yaw]), ("dist", dist), ("state", low_state)):
+                     ("pose", [px, py, yaw]), ("dist", dist), ("state", low_state), ("lat", lat), ("carrot", list(tgt))):
             log[k].append(v)
         n += 1
         if n % 10 == 0:
+            L = np.array(log["lat"][-10:])
+            node.get_logger().info("latency ms: capture->rx %.0f  rx->use %.0f  compute %.1f" % tuple(L.mean(0)))
+            if PL is not None:
+                node.get_logger().info("planner: %d scans, plan %.0f ms, waypoint (%.2f, %.2f)" % (
+                    PL.n_scans, PL.plan_ms, tgt[0], tgt[1]))
             node.get_logger().info("goal %.2f m (%.2f, %.2f)  cmd vx %.2f vy %.2f wz %.2f h %.2f roll %.2f  (student wanted vx %.2f wz %.2f h %.2f)" % (
                 dist, gf[0] * 5, gf[1] * 5, *cmd, raw_cmd[0], raw_cmd[2], raw_cmd[3]))
 except KeyboardInterrupt:

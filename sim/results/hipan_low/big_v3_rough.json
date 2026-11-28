@@ -1,0 +1,219 @@
+{
+ "ckpt": "logs/rsl_rl/hipan_low/2026-11-27_00-22-38_teacher_v3/model_11497.pt",
+ "student": null,
+ "delay_ms": 0,
+ "contact": "clean",
+ "rough": true,
+ "rows": [
+  {
+   "height_cmd": 0.36,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.358,
+   "roll": 0.02,
+   "speed": 0.378
+  },
+  {
+   "height_cmd": 0.32,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.323,
+   "roll": 0.011,
+   "speed": 0.313
+  },
+  {
+   "height_cmd": 0.28,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.283,
+   "roll": 0.008,
+   "speed": 0.349
+  },
+  {
+   "height_cmd": 0.24,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.243,
+   "roll": 0.003,
+   "speed": 0.276
+  },
+  {
+   "height_cmd": 0.2,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.016,
+   "height": 0.203,
+   "roll": 0.017,
+   "speed": 0.273
+  },
+  {
+   "height_cmd": 0.16,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.062,
+   "height": 0.165,
+   "roll": 0.028,
+   "speed": 0.305
+  },
+  {
+   "height_cmd": 0.12,
+   "roll_cmd": 0.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.344,
+   "height": 0.13,
+   "roll": 0.022,
+   "speed": 0.284
+  },
+  {
+   "height_cmd": 0.36,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.35,
+   "roll": 0.414,
+   "speed": 0.324
+  },
+  {
+   "height_cmd": 0.32,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.318,
+   "roll": 0.466,
+   "speed": 0.348
+  },
+  {
+   "height_cmd": 0.28,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.28,
+   "roll": 0.497,
+   "speed": 0.363
+  },
+  {
+   "height_cmd": 0.24,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.238,
+   "roll": 0.518,
+   "speed": 0.33
+  },
+  {
+   "height_cmd": 0.2,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.062,
+   "height": 0.199,
+   "roll": 0.492,
+   "speed": 0.304
+  },
+  {
+   "height_cmd": 0.16,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.281,
+   "height": 0.164,
+   "roll": 0.459,
+   "speed": 0.295
+  },
+  {
+   "height_cmd": 0.12,
+   "roll_cmd": 0.5,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.516,
+   "height": 0.132,
+   "roll": 0.323,
+   "speed": 0.287
+  },
+  {
+   "height_cmd": 0.36,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.357,
+   "roll": 0.046,
+   "speed": 0.364
+  },
+  {
+   "height_cmd": 0.32,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.323,
+   "roll": 0.064,
+   "speed": 0.356
+  },
+  {
+   "height_cmd": 0.28,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.283,
+   "roll": 0.083,
+   "speed": 0.339
+  },
+  {
+   "height_cmd": 0.24,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.241,
+   "roll": 0.195,
+   "speed": 0.338
+  },
+  {
+   "height_cmd": 0.2,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.0,
+   "height": 0.2,
+   "roll": 0.09,
+   "speed": 0.321
+  },
+  {
+   "height_cmd": 0.16,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.031,
+   "height": 0.16,
+   "roll": 0.005,
+   "speed": 0.268
+  },
+  {
+   "height_cmd": 0.12,
+   "roll_cmd": 1.0,
+   "speed_cmd": 0.4,
+   "n": 64,
+   "fell": 0.203,
+   "height": 0.127,
+   "roll": -0.061,
+   "speed": 0.232
+  }
+ ]
+}

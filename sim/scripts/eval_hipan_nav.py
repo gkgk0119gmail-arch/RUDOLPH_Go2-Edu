@@ -28,6 +28,7 @@ ap.add_argument("--rows", type=int, default=4)
 ap.add_argument("--cols", type=int, default=6)
 ap.add_argument("--seed", type=int, default=11, help="world seed (teacher trained on 1, student on 3)")
 ap.add_argument("--pgcl", action="store_true", help="keep the sub-goals (teacher only; default: final goal)")
+ap.add_argument("--carrot", type=float, default=0.0, help="observed goal = reference path point this far ahead (m)")
 ap.add_argument("--switch", type=float, default=0.0, help="per-step probability of a goal change")
 add_launcher_args(ap)
 args = ap.parse_args()
@@ -53,6 +54,7 @@ with launch_simulation(cfg, args):
     runner.load(args.teacher)
     actor = runner.alg.actor.eval()
     ns.final_only = not args.pgcl
+    ns.carrot_m = args.carrot
     env.reset()
     obs = venv._observe()
     if args.student:
@@ -111,5 +113,5 @@ with launch_simulation(cfg, args):
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(dict(teacher=args.teacher, student=args.student, seed=args.seed,
-                                                  switch=args.switch, pgcl=args.pgcl, results=res), indent=1))
+                                                  switch=args.switch, pgcl=args.pgcl, carrot=args.carrot, results=res), indent=1))
     env.close()
