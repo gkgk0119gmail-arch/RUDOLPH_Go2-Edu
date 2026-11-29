@@ -12,7 +12,10 @@ Map: deploy/clearance_map.py ClearanceGrid on FAST-LIO /cloud_registered, SHORT 
 obstacle must be seen in >= 3 of those scans; people who walk away are forgotten (a saved map keeps their trails on the
 robot's own path, which is why replaying a saved PCD is no test of this filter). The XT16 does not see low things next
 to the body; 5 s at 0.5 m/s still remembers them from 2.5 m away. No "trajectory = free" rule here (a person may stand
-on the old path). Floor = body z - 0.042 (IMU above base) - the low policy's own height estimate (/hipan/debug est[3]).
+on the old path). Floor = body z - 0.042 (IMU above base) - the low policy's own height estimate (/hipan/debug est[3]; 0.30 in HOLD).
+Map tilt: FAST-LIO's world frame is the IMU attitude at SLAM start (started lying: 2026-11-29 the map was ~4 deg off
+gravity, the floor 0.2 m off at 3 m and every sector "blocked"). Points and poses are levelled with C = R_true R_lio^T,
+R_true = the robot IMU's roll / pitch (gravity) with LIO's yaw, averaged over time.
 
 Output /hipan/safety (Float32MultiArray) = [scale(16), hcap(16), hcap_here]: sector i = body-frame direction
 2 pi i / 16 (0 = forward, counter-clockwise). The C++ node applies it with -p safety:=shadow|on.
@@ -35,8 +38,27 @@ FX = np.linspace(-0.30, 0.40, 8)
 FY = np.linspace(-0.16, 0.16, 5)
 FX, FY = [a.ravel() for a in np.meshgrid(FX, FY, indexing="ij")]
 OFFS = np.linspace(0.0, LOOK, 6)
+H_HOLD = 0.30  # node HOLD stand height (sim default pose); the policy estimate is 0 there
 IMU_Z = 0.042  # FAST-LIO body = Go2 trunk IMU, 0.042 m above base_link (URDF imu_joint)
 WIN = 1.6  # m around the robot that has to be classified (footprint reach 0.4 + look 0.5 + margin)
+
+
+def quat_mat(x, y, z, w):
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def rpy_mat(r, p, yw):
+    cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(yw), math.sin(yw)
+    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                     [-sp, cp * sr, cp * cr]])
+
+
+def orthonormal(M):
+    u, _, vt = np.linalg.svd(M)
+    return u @ vt
 
 
 def passable_gap(cls, gap):
@@ -189,19 +211,35 @@ def main():
 
     rclpy.init()
     node = rclpy.create_node("hipan_safety")
-    st = dict(pose=None, grid=None, h=None, applied=None, mem=None)
+    st = dict(pose=None, grid=None, h=None, applied=None, mem=None, rp=None, C=np.eye(3), nC=0)
     log = {k: [] for k in ("t", "pose", "scale", "hcap", "here", "ms", "applied")}
 
     def on_dbg(m):
-        st["h"] = float(m.data[9]) if len(m.data) > 9 and m.data[9] > 0.05 else None
+        # [state, cmd(5), est(5: vx vy vz h roll), roll, pitch, yaw, ...]; est h is 0 outside the policy (HOLD)
+        d = m.data
+        if len(d) < 13:
+            return
+        state = int(d[0])
+        st["h"] = float(d[9]) if d[9] > 0.05 else (H_HOLD if state == 2 else None)
+        st["rp"] = (float(d[11]), float(d[12])) if state in (2, 3) else None   # IMU roll / pitch (gravity)
 
     def on_odom(m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
-        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        R = quat_mat(q.x, q.y, q.z, q.w)
+        if st["rp"] is not None:  # map tilt: LIO attitude vs the robot's gravity-referenced IMU roll / pitch
+            yaw_l = math.atan2(R[1, 0], R[0, 0])
+            C = rpy_mat(st["rp"][0], st["rp"][1], yaw_l) @ R.T
+            k = min(st["nC"], 50)
+            st["C"] = orthonormal((k * st["C"] + C) / (k + 1))   # running mean: the tilt is fixed at SLAM start
+            st["nC"] += 1
+        C = st["C"]
+        x, y, z = C @ np.array([p.x, p.y, p.z])
+        Rl = C @ R
+        yaw = math.atan2(Rl[1, 0], Rl[0, 0])
         if st["grid"] is None:
-            st["grid"] = ClearanceGrid(size_m=args.map_size, res=0.1, center_xy=(p.x, p.y), min_scans=3, use_trail=False)
-        st["pose"] = (p.x, p.y, p.z, yaw)
-        st["grid"].add_pose(p.x, p.y, p.z, yaw, None if st["h"] is None else p.z - IMU_Z - st["h"])
+            st["grid"] = ClearanceGrid(size_m=args.map_size, res=0.1, center_xy=(x, y), min_scans=3, use_trail=False)
+        st["pose"] = (x, y, z, yaw)
+        st["grid"].add_pose(x, y, z, yaw, None if st["h"] is None else z - IMU_Z - st["h"])
 
     def on_cloud(m):
         if st["grid"] is None or st["pose"] is None:
@@ -210,7 +248,7 @@ def main():
         dt = np.dtype({"names": ["x", "y", "z"], "formats": ["<f4"] * 3,
                        "offsets": [off["x"], off["y"], off["z"]], "itemsize": m.point_step})
         a = np.frombuffer(bytes(m.data), dt, count=m.width * m.height)
-        xyz = np.stack([a["x"], a["y"], a["z"]], 1)
+        xyz = np.stack([a["x"], a["y"], a["z"]], 1) @ st["C"].T   # levelled (map tilt removed)
         if st["mem"] is None:
             st["mem"] = ShortMemory(st["grid"], args.memory_s)
         keys = st["grid"].add_scan(xyz[np.isfinite(xyz).all(1)], sensor_xy=st["pose"][:2])
@@ -247,7 +285,8 @@ def main():
             if now - t_print > 1.0:
                 t_print = now
                 blk = [i for i in range(S_SECT) if sc[i] < 1]
-                msg = "sectors limited %s  hcap fwd %.2f here %.2f  %.0f ms" % (blk or "-", min(hc[0], 9), here, ms)
+                tilt = math.degrees(math.acos(max(-1.0, min(1.0, st["C"][2, 2]))))
+                msg = "sectors limited %s  hcap fwd %.2f here %.2f  %.0f ms  map tilt %.1f deg" % (blk or "-", min(hc[0], 9), here, ms, tilt)
                 if ap_ is not None:
                     msg += "  | node mode %d raw v %.2f %.2f h %.2f -> v %.2f %.2f h %.2f  (would act %d ticks)" % (
                         ap_[0], ap_[2], ap_[3], ap_[5], ap_[7], ap_[8], ap_[10], acts)
