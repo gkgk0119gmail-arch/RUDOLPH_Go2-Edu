@@ -22,7 +22,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import QProcess, Qt, QTimer
 from PyQt5.QtGui import QFont, QTextCursor
-from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QGroupBox, QHBoxLayout,
+from PyQt5.QtWidgets import (QApplication, QCheckBox, QInputDialog, QComboBox, QDoubleSpinBox, QGridLayout, QGroupBox, QHBoxLayout,
                              QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
                              QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -203,12 +203,13 @@ class Panel(QMainWindow):
 
         h = row(0, "sensors", "센서만")
         btn(h, "시작", lambda: self.cmd(["start", "sensors"]), "Hesai + RealSense 848x480 (항법 시야)")
-        btn(h, "정지", lambda: self.cmd(["stop", "sensors"]))
+        btn(h, "정지", lambda: self.cmd(["stop", "sensors"]),
+            "Hesai·RealSense 만 끕니다. 머리 카메라(RViz 의 /go2/front/image)는 RViz 브리지가 보내므로 '브리지 끄기'로 꺼집니다")
 
         h = row(1, "slam", "SLAM")
         btn(h, "시작", lambda: self.cmd(["start", "slam"]), "FAST-LIO2 + Hesai + RealSense (센서 포함)")
         btn(h, "정지", lambda: self.cmd(["stop", "slam"]))
-        btn(h, "맵 저장", lambda: self.cmd(["savemap"]), "maps/map_YYYYmmdd_HHMMSS.pcd")
+        btn(h, "맵 저장", self.save_map, "이름을 묻고 maps/<이름>.pcd 로 저장 (map_accumulator, 없으면 PGO)")
 
         h = row(2, "mode", "내장 보행")
         btn(h, "확인", lambda: self.cmd(["mode", "check"]))
@@ -381,6 +382,19 @@ class Panel(QMainWindow):
                     % (what, v)):
             self.cmd(args)
 
+    def save_map(self):
+        name, ok = QInputDialog.getText(self, "맵 저장", "맵 이름 (영문·숫자·_·-, 비우면 저장 시각):\n→ NX maps/<이름>.pcd",
+                                        text="map_" + time.strftime("%m%d_%H%M"))
+        if not ok:
+            return
+        name = name.strip()
+        if name and not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            QMessageBox.warning(self, "맵 저장", "이름은 영문·숫자·_·- 만 됩니다: %s" % name)
+            return
+        self.cmd(["savemap"] + ([name] if name else []),
+                 lambda code, out: (QMessageBox.information if code == 0 else QMessageBox.warning)(
+                     self, "맵 저장", out.strip() or "✗ 응답 없음 (코드 %d)" % code))
+
     def search_start(self):
         md = self.search_mode.currentData()
         if md == "live" and not self.ask("수색 LIVE", "수색이 /goal_pose 를 냅니다. 항법이 돌고 있으면 로봇이 그쪽으로 걸어갑니다."):
@@ -462,7 +476,8 @@ class Panel(QMainWindow):
             self.set_chip("ssh", GREEN, "SSH ✓")
             self.set_chip("go2", GREEN if st.get("go2") == "1" else RED, "Go2 " + ("✓" if st.get("go2") == "1" else "✗"))
             self.set_chip("bridge", GREEN if st.get("bridge") == "1" else GREY,
-                          "RViz 브리지 " + ("✓" if st.get("bridge") == "1" else "꺼짐"))
+                          "RViz 브리지 " + ("✓" if st.get("bridge") == "1" else "꺼짐")
+                          + " · 머리 카메라 " + ("✓" if st.get("frontcam") == "1" else "꺼짐"))
             self.set_chip("load", GREY, "부하 " + st.get("load", "?"))
             t = int(st.get("temp", "0") or 0)
             self.set_chip("temp", ORANGE if t >= 75 else GREY, "온도 %d°C" % t)
@@ -476,7 +491,8 @@ class Panel(QMainWindow):
                     extra = "모델 %s · 명령 %s" % (st.get("low_model") or "?",
                                                 {"remote": "리모컨", "topic": "항법"}.get(st.get("low_src"), "?"))
                 if k == "slam" and on:
-                    extra = "FAST-LIO " + ("✓" if st.get("fastlio") == "1" else "…")
+                    extra = "FAST-LIO %s · 라이다 %s" % ("✓" if st.get("fastlio") == "1" else "…",
+                                                        "✓" if st.get("hesai") == "1" else "✗ 꺼짐 (지도 안 쌓임)")
                 if k == "sensors" and on:
                     extra = "Hesai %s · RealSense %s" % ("✓" if st.get("hesai") == "1" else "…",
                                                         "✓" if st.get("realsense") == "1" else "…")

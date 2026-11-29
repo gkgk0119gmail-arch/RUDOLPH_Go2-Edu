@@ -23,7 +23,7 @@
 #     start nav [x y] [v]    HiPAN 항법 LIVE. x y 없으면 /goal_pose(수색·rviz)가 목표
 #     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감)
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
-#     savemap                SLAM 맵 저장 (map_accumulator → maps/*.pcd)
+#     savemap [이름]         SLAM 맵 저장 (map_accumulator, 없으면 pgo → maps/<이름>.pcd, 이름 없으면 시각)
 #     mode check|release|restore   Go2 내장 보행(스포츠 모드) 확인 / 끄기(힘 풀림!) / 다시 켜기
 #     clue <base64>          단서 문장 → /rudolph/clue_text (base64 = 따옴표·한글 안전)
 #     victim                 지금 로봇 위치에서 요구조자 발견 → /rudolph/victim_here
@@ -41,7 +41,7 @@ JOBS="sensors slam low nav search"
 mkdir -p "$LOGDIR"
 
 light () { taskset -cp 0-3 $$ >/dev/null 2>&1; renice -n 19 -p $$ >/dev/null 2>&1; }
-envs () { source "$ROOT/env.sh" >/dev/null 2>&1; }
+envs () { set +u; source "$ROOT/env.sh" >/dev/null 2>&1; set -u; }   # ROS setup.bash 는 set -u 에서 죽는다 (AMENT_TRACE_SETUP_FILES)
 
 PROCS=""
 # tmux 서버는 처음 받은 명령줄을 끝까지 달고 있어서 빼야 한다 (작업이 끝나도 '돌고 있음'으로 보인다)
@@ -49,12 +49,14 @@ procs () { ps -eo args= | grep -v -e '^tmux' -e 'remote.sh'; }
 has () { case "$PROCS" in *"$1"*) return 0 ;; esac; return 1; }
 flag () { if has "$2"; then echo "$1=1"; else echo "$1=0"; fi; }
 sess () { tmux has-session -t "rd_$1" 2>/dev/null; }
+# 그 tmux 창에서 작업이 아직 돌고 있나 (run_in_tmux 는 script 로 띄운다. 끝나면 창에 bash 만 남는다)
+sess_live () { [ "$(tmux display -p -t "rd_$1" '#{pane_current_command}' 2>/dev/null)" = script ]; }
 
 # 작업별 '살아 있음' 판정에 쓰는 프로세스 이름 (패널 밖에서 띄운 것도 잡힌다)
 pat_of () {
     case "$1" in
         sensors) echo 'start_sensors.sh' ;;
-        slam)    echo 'slam_mapping.sh' ;;
+        slam)    echo 'slam_lio.launch.py' ;;   # slam_mapping.sh 도 이걸 띄운다. 제어판 밖에서 직접 launch 한 것도 잡힘
         low)     echo 'lib/go2_hipan_low/hipan_low_node' ;;
         nav)     echo 'run_hipan_nav.py' ;;
         search)  echo 'rudolph_search.py' ;;
@@ -86,12 +88,13 @@ status)
     PROCS="$(procs)"
     for j in $JOBS; do
         if has "$(pat_of $j)"; then echo "$j=1"; else echo "$j=0"; fi
-        if sess "$j"; then echo "${j}_tmux=1"; else echo "${j}_tmux=0"; fi
+        if sess_live "$j"; then echo "${j}_tmux=1"; else echo "${j}_tmux=0"; fi
     done
     flag hesai     'hesai_ros_driver_node'
     flag realsense 'realsense2_camera_node'
     flag fastlio   'fastlio_mapping'
     flag bridge    'zenoh-bridge-ros2dds'
+    flag frontcam  'front_cam_pub.py'
     flag search_live 'rudolph_search.py --live'
     # 보행 노드 인자에서 모델·명령 출처
     w=""; src=""
@@ -131,6 +134,7 @@ start)
         run_in_tmux sensors "./start_sensors.sh --rs-sim" ;;
     slam)
         has start_sensors.sh && { echo "✗ '센서만' 이 돌고 있습니다 — 먼저 정지하세요 (SLAM 이 센서를 같이 띄웁니다)"; exit 1; }
+        has fastlio_mapping && { echo "✗ FAST-LIO 가 이미 돌고 있습니다 (제어판 밖에서 띄운 SLAM) — SLAM 정지 후 다시 시작하세요"; exit 1; }
         run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=false" ;;
     low)
         m="${3:-v6c}"; s="${4:-remote}"
@@ -163,7 +167,7 @@ stop)
         # ★ kill 금지: 노드가 스스로 서기 → 앉기 → 종료
         "$ROOT/deploy/stop_hipan_low.sh" ;;
     sensors|slam|nav|search)
-        if sess "$job" && [ -n "$(pids_of "$(pat_of "$job")")" ]; then
+        if sess_live "$job" && [ -n "$(pids_of "$(pat_of "$job")")" ]; then
             tmux send-keys -t "rd_$job" C-c
         else
             for p in $(pids_of "$(pat_of "$job")"); do kill -INT "$p" 2>/dev/null; done
@@ -177,9 +181,29 @@ stop)
     esac
     ;;
 savemap)
+    # savemap [이름]  — 떠 있는 저장 서비스(map_accumulator, 없으면 pgo)를 불러 maps/ 에 저장, 이름을 주면 그 이름으로 바꾼다
+    name="${2:-}"
+    [ -z "$name" ] || [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "✗ 맵 이름은 영문·숫자·_·- 만: '$name'"; exit 1; }
     envs
-    { echo; echo "=== $(date +%H:%M:%S) 맵 저장 ==="; } >> "$JOB_LOG"
-    timeout 30 ros2 service call /map_accumulator/save_map std_srvs/srv/Trigger 2>&1 | tail -3 | tee -a "$JOB_LOG"
+    { echo; echo "=== $(date +%H:%M:%S) 맵 저장 ${name:-(이름 없음)} ==="; } >> "$JOB_LOG"
+    svcs="$(timeout 10 ros2 service list 2>/dev/null)"
+    srv=""
+    for s in /map_accumulator/save_map /pgo/save_map; do
+        echo "$svcs" | grep -qx "$s" && { srv="$s"; break; }
+    done
+    [ -n "$srv" ] || { echo "✗ 맵 저장 서비스가 없습니다 — SLAM 이 돌고 있나요? (/map_accumulator/save_map, /pgo/save_map)" | tee -a "$JOB_LOG"; exit 1; }
+    out="$(timeout 60 ros2 service call "$srv" std_srvs/srv/Trigger 2>&1)"
+    msg="$(echo "$out" | grep -o "message='[^']*'" | tail -1 | sed "s/^message='//; s/'$//")"
+    echo "$srv: ${msg:-$(echo "$out" | tail -2)}" >> "$JOB_LOG"
+    echo "$out" | grep -q "success=True" || { echo "✗ 저장 실패: ${msg:-$(echo "$out" | tail -2)}" | tee -a "$JOB_LOG"; exit 1; }
+    pcd="$(echo "$msg" | grep -o '/[^ ]*\.pcd' | tail -1)"
+    if [ -n "$name" ] && [ -f "$pcd" ]; then
+        dir="$(dirname "$pcd")"; base="${pcd%.pcd}"; new="$dir/$name"; k=2
+        while [ -e "$new.pcd" ]; do new="$dir/${name}_$k"; k=$((k + 1)); done
+        for f in "$base".* "$base"_*; do [ -e "$f" ] && mv "$f" "$new${f#$base}"; done
+        pcd="$new.pcd"
+    fi
+    echo "✓ 맵 저장: maps/$(basename "$pcd") — $(echo "$msg" | sed 's/ to .*\| -> .*//')" | tee -a "$JOB_LOG"
     ;;
 mode)
     a="${2:-check}"
