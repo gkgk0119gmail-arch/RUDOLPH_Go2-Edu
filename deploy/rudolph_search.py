@@ -39,7 +39,7 @@ from std_msgs.msg import Empty, String
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "sim"))
 from clue import schema as SCH  # noqa: E402
-from clue.live import LiveGrid, LiveSearch  # noqa: E402
+from clue.live import GoalPolicy, LiveGrid, LiveSearch  # noqa: E402
 from clue.prompts import PROMPTS  # noqa: E402
 from clue.search2d import CELL, FREE, OCC, UNK  # noqa: E402
 
@@ -55,9 +55,15 @@ ap.add_argument("--replan", type=float, default=10.0, help="replan at least this
 # goal churn (11-29 corridor run: 329 goals in 279 s, 207 because the frontier goal came into the camera view at once;
 # every new goal resets the nav student's memory): hold a goal a few s, don't re-send a nearby one, and only call the
 # search done when nothing is reachable for a while
-ap.add_argument("--hold", type=float, default=3.0, help="keep a goal at least this long unless reached / stale [s]")
 ap.add_argument("--same", type=float, default=1.5, help="a new goal this close to the current one is not re-sent [m]")
 ap.add_argument("--done_after", type=float, default=5.0, help="'search done' only after no goal for this long [s]")
+# patrol fix (11-29: the robot reversed its corridor direction 20 times in 370 s; 67 of 251 goals were behind it):
+# far frontiers cost (C + t0)^kappa, keep the travel direction, and keep a goal unless it is reached / its frontier is
+# gone / timeout / a clue arrives / another candidate is switch x better (clue/live.py GoalPolicy)
+ap.add_argument("--kappa", type=float, default=2.0)
+ap.add_argument("--w_dir", type=float, default=0.6)
+ap.add_argument("--switch", type=float, default=1.5)
+ap.add_argument("--decide", type=float, default=2.0, help="re-evaluate the goal this often [s]")
 ap.add_argument("--map", choices=("pgo", "scan"), default="pgo",
                 help="pgo: grid from the loop-closed /pgo/map (scans only until it arrives); scan: /cloud_registered only")
 ap.add_argument("--odom_frame", default="camera_init", help="FAST-LIO odometry frame (= the nav's goal frame)")
@@ -289,6 +295,7 @@ def parse_and_add(text, pose_rc, head):
     with lock:
         msg = S["search"].add_clue(parsed, text=text, anchor=(pose_rc, head))
         S["dirty"] = True
+        S["clue_event"] = True
     record("clue", text=text, parsed=parsed, latency=time.time() - t, result=msg)
     status("clue (%.1fs): %s -> %s" % (time.time() - t, text, msg))
 
@@ -310,6 +317,7 @@ def found_at(x, y):
         r, c = S["grid"].cell(x, y)
         msg = S["search"].victim_found((int(r), int(c)))
         S["dirty"] = True
+        S["clue_event"] = True
     record("victim", x=x, y=y, result=msg)
     status(msg)
 
@@ -374,6 +382,21 @@ def publish_goal(rc):
     return float(x), float(y)
 
 
+POL = GoalPolicy(kappa=args.kappa, w_dir=args.w_dir, switch_ratio=args.switch)
+
+
+def travel_dir():
+    """World angle of the robot's last ~1.5 m of travel (None until it has moved that far)."""
+    tr = S["trail"]
+    if len(tr) < 2:
+        return None
+    x1, y1 = tr[-1]
+    for x0, y0 in reversed(tr[:-1]):
+        if math.hypot(x1 - x0, y1 - y0) >= 1.5:
+            return math.atan2(y1 - y0, x1 - x0)
+    return None
+
+
 def cycle():
     update_T()
     with lock:
@@ -392,15 +415,15 @@ def cycle():
         s.look()
         goal = S["goal"]
         reached = goal is not None and math.hypot(goal[0] - px, goal[1] - py) < args.arrive
-        stale = goal is not None and time.time() - S["goal_t"] > args.replan
-        gone = goal is not None and s.searched[g.cell(*goal)]          # the goal cell has been looked at already
-        if not (S["dirty"] or goal is None or reached or stale or gone):
+        event = S.get("clue_event", False)                             # a clue / a found person: decide now
+        if not (goal is None or reached or event or time.time() - S.get("decide_t", 0.0) >= args.decide):
             return
-        young = goal is not None and time.time() - S["goal_t"] < args.hold
-        if young and not (reached or stale):                           # looked / map event: let the robot get going
-            return
+        S["decide_t"] = time.time()
+        S["clue_event"] = False
         tgt, _ = s.next_goal()
         S["dirty"] = False
+        if tgt is not None:
+            tgt, why = POL.pick(s.ranked, s.pos, travel_dir(), time.time(), reached=reached, event=event)
         if tgt is None:
             S.setdefault("none_t", time.time())
             if goal is not None and not reached and time.time() - S["none_t"] < args.done_after:
@@ -417,8 +440,7 @@ def cycle():
             return
         S["goal"], S["goal_t"] = publish_goal(tgt), time.time()
         S["goals"].append(S["goal"])
-        record("goal", x=S["goal"][0], y=S["goal"][1], why="reached" if reached else "stale" if stale else
-               "looked" if gone else "event")
+        record("goal", x=S["goal"][0], y=S["goal"][1], why=why)
 
 
 def publish_maps():

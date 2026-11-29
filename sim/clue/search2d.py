@@ -499,6 +499,7 @@ class Search:
             rest = max(sum(f is None for f in self.found) - active, 0) + sum(1 - w_k for w_k, _ in bl)
             E = self.a * rest * G / max(G.sum(), 1e-9) + Mw
             S = E / (C + self.t0) ** self.kappa
+            self.last_scores = (tg, S, E, C)    # read by clue/live.py (goal choice / commitment on the robot)
         else:
             S = self.a * G / max(G.max(), 1e-9) - self.c * C / max(C.max(), 1e-9)
             if self.beta > 0 and M.max() > 1e-9:

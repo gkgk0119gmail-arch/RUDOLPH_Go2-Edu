@@ -29,6 +29,51 @@ CAM_R, CAM_FOV = 4.0, math.radians(90)     # head camera range / field of view u
 P_DETECT_MODEL = 0.8
 
 
+class GoalPolicy:
+    """Which frontier to head for, on top of LiveSearch.next_goal()'s candidates (self.ranked).
+
+    The plain rate score E / (C + t0) made the robot 'patrol' (11-29 corridor run: 329 goals in 279 s, back and forth,
+    widening a little each time): once it sees ahead, the other end of the corridor wins again. Here:
+      score  = E / (C + t0)^kappa * (1 + w_dir cos(angle to the travel direction)) / (1 + w_dir)
+               kappa 2: far frontiers cost much more; w_dir: keep going the way it was going
+      commit = keep the current goal until it is reached, its frontier is gone (no candidate within near_m), it takes
+               longer than timeout_k x the expected travel time + timeout_add, a clue arrives, or another candidate
+               scores switch_ratio x better."""
+
+    def __init__(self, kappa=2.0, t0=10.0, w_dir=0.6, commit=True, switch_ratio=1.5, near_m=1.5, timeout_k=2.0,
+                 timeout_add=10.0):
+        self.kappa, self.t0, self.w_dir, self.commit, self.switch_ratio = kappa, t0, w_dir, commit, switch_ratio
+        self.near, self.timeout_k, self.timeout_add = near_m / CELL, timeout_k, timeout_add
+        self.goal, self.deadline = None, 0.0
+
+    def _scores(self, ranked, pos, travel_dir):
+        out = []
+        for cell, _s, e, c in ranked:
+            s = e / (c + self.t0) ** self.kappa
+            if self.w_dir and travel_dir is not None:
+                a = math.atan2(-(cell[0] - pos[0]), cell[1] - pos[1])        # world angle robot -> candidate
+                s *= (1 + self.w_dir * math.cos(a - travel_dir)) / (1 + self.w_dir)
+            out.append((cell, s, c))
+        return out
+
+    def pick(self, ranked, pos, travel_dir, t, reached=False, event=False):
+        """-> (goal cell or None, why). travel_dir: world angle the robot has been moving (None: unknown)."""
+        sc = self._scores(ranked, pos, travel_dir)
+        if not sc:
+            self.goal = None
+            return None, "none"
+        best = max(sc, key=lambda v: v[1])
+        if self.commit and self.goal is not None and not reached and not event and t < self.deadline:
+            near = [s for cell, s, _ in sc if math.hypot(cell[0] - self.goal[0], cell[1] - self.goal[1]) <= self.near]
+            if near and best[1] < self.switch_ratio * max(near):
+                return self.goal, "keep"
+        why = ("reached" if reached else "event" if event else "timeout" if self.goal is not None and t >= self.deadline
+               else "first" if self.goal is None else "better or gone")
+        self.goal = best[0]
+        self.deadline = t + self.timeout_k * best[2] + self.timeout_add
+        return self.goal, why
+
+
 class LiveGrid:
     """2D grid (CELL) from registered point clouds.
 
@@ -328,6 +373,11 @@ class LiveSearch(Search):
             self.known, self.plan_map, self.searched, self.nodet, self.fixed, self.pos = full
         dd = np.full(self.known.shape, np.inf)
         dd[win] = d
+        # every candidate with its rate score (full-grid cells), for keeping a goal unless a clearly better one appears
+        tg, S, E, C = getattr(self, "last_scores", ([], [], [], []))
+        # (cell, rate score, expected gain E, travel time C [s])
+        self.ranked = [((int(p[0]) + y0, int(p[1]) + x0), float(v), float(e), float(c)) for p, v, e, c in zip(tg, S, E, C)]
+        self.last_scores = ([], [], [], [])
         return (None if g is None else (int(g[0]) + y0, int(g[1]) + x0)), dd
 
     def heat(self) -> np.ndarray:
