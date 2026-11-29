@@ -39,7 +39,7 @@ with open(a.out, "w") as f:
         lat = time.time() - t
         raw = rep["choices"][0]["message"]["content"]
         pred, bad = S.normalize(S.extract_json(raw))
-        r = d | {"raw": raw, "pred": pred, "problems": bad, "lat": lat, "ok": S.compare(pred, d["gold"]),
+        r = {**d, "raw": raw, "pred": pred, "problems": bad, "lat": lat, "ok": S.compare(pred, d["gold"]),
                  "complexity": d.get("complexity") or S.complexity(d["gold"]),
                  "tokens_out": rep.get("usage", {}).get("completion_tokens")}
         rows.append(r)
