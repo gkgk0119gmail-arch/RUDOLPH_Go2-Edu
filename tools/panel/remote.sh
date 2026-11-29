@@ -22,7 +22,7 @@
 #     start low <v6c|v3c|old|..> <remote|topic>   HiPAN 하위 보행 LIVE (스포츠 모드 해제·로봇 누운 상태)
 #     start nav [x y] [v] [plan|direct]   HiPAN 항법 LIVE. x y 없으면 /goal_pose(수색·rviz)가 목표.
 #                            plan(기본) = 경로 계획(clearance_map: 막힘/숙여 통과/통과 지도 + Dijkstra, 2 m 앞 경유점)
-#     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감)
+#     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감). 단서 해석기(rd_parser)가 없으면 먼저 띄움
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
 #     savemap [이름]         SLAM 맵 저장 (map_accumulator, 없으면 pgo → maps/<이름>.pcd, 이름 없으면 시각)
 #     mode check|release|restore   Go2 내장 보행(스포츠 모드) 확인 / 끄기(힘 풀림!) / 다시 켜기
@@ -87,6 +87,26 @@ pids_of () {
     done
 }
 
+# 단서 해석기: 미세조정 Qwen3-VL-8B Q4 (llama-server, 127.0.0.1:8080, 프롬프트 ft1). 수색이 이 주소로 묻는다.
+# 재부팅하면 꺼지므로 수색 시작 때 없으면 띄운다 (모델 적재 약 20 초, 메모리 약 4.5 GB). 끄기: tmux kill-session -t rd_parser
+PARSER_GGUF="$HOME/models/rudolph_parser_8b_v1_Q4_K_M.gguf"
+parser_up () {
+    local h
+    h="$(curl -s -m2 127.0.0.1:8080/props 2>/dev/null)"
+    case "$h" in
+        *rudolph_parser*) echo "✓ 단서 해석기 켜져 있음 (NX 127.0.0.1:8080)"; return 0 ;;
+        ?*) echo "⚠ 8080 에 다른 모델 서버가 떠 있습니다 (단서 해석기 아님) — 단서 해석이 틀립니다. 그 서버를 끄고 수색을 다시 시작하세요"; return 1 ;;
+    esac
+    [ -f "$PARSER_GGUF" ] || { echo "✗ 해석기 모델이 없습니다: $PARSER_GGUF"; return 1; }
+    tmux kill-session -t rd_parser 2>/dev/null
+    tmux new -d -s rd_parser "$HOME/llm/llama.cpp/build/bin/llama-server -m '$PARSER_GGUF' -ngl 99 -c 1024 --host 127.0.0.1 --port 8080 2>&1 | tee '$LOGDIR/parser_last.log'"
+    for _ in $(seq 60); do
+        curl -s -m1 127.0.0.1:8080/health 2>/dev/null | grep -q ok && { echo "✓ 단서 해석기 시작 (NX 127.0.0.1:8080)"; return 0; }
+        sleep 1
+    done
+    echo "⚠ 단서 해석기가 60 초 안에 안 떴습니다 — tmux attach -t rd_parser 로 확인"; return 1
+}
+
 run_in_tmux () {   # <작업> <명령>  — 화면은 tmux, 출력은 로그 파일에도 (script)
     local job="$1" cmd="$2" ts log
     ts=$(date +%Y%m%d_%H%M%S)
@@ -113,6 +133,7 @@ status)
     flag bridge    'zenoh-bridge-ros2dds'
     flag frontcam  'front_cam_pub.py'
     flag search_live 'rudolph_search.py --live'
+    flag parser    'rudolph_parser_8b'
     # 보행 노드 인자에서 모델·명령 출처
     w=""; src=""
     for a in $(ps -eo args= | grep -m1 '[l]ib/go2_hipan_low/hipan_low_node'); do
@@ -183,6 +204,7 @@ start)
         md="${3:-shadow}"; [[ "$md" =~ ^(shadow|live)$ ]] || { echo "✗ shadow|live: $md"; exit 1; }
         has fastlio_mapping || echo "⚠ SLAM(FAST-LIO)이 안 돌고 있습니다 — 수색은 지도가 생길 때까지 기다립니다"
         f=""; [ "$md" = live ] && f="--live"
+        parser_up
         run_in_tmux search "source env.sh; cd deploy; nice -n 5 python3 rudolph_search.py $f" ;;
     esac
     ;;

@@ -27,7 +27,7 @@ z = np.load(a.state, allow_pickle=False)
 k, seen, heat, cell = z["known"], z["searched"], z["heat"], float(z["cell"])
 x0, y1 = float(z["x0"]), float(z["y1"])
 n = k.shape[0]
-ys, xs = np.nonzero(k != -1)
+ys, xs = np.nonzero((k == 0) | (k == 1))                 # crop to mapped cells (free / occupied)
 m = 15
 r0, r1, c0, c1 = max(ys.min() - m, 0), min(ys.max() + m, n), max(xs.min() - m, 0), min(xs.max() + m, n)
 ext = (x0 + c0 * cell, x0 + c1 * cell, y1 - r1 * cell, y1 - r0 * cell)

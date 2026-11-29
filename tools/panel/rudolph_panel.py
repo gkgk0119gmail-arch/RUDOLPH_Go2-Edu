@@ -298,7 +298,7 @@ class Panel(QMainWindow):
         b = QPushButton("요구조자 발견 (지금 로봇 위치)")
         b.clicked.connect(self.send_victim)
         v.addWidget(b)
-        self.chat_sys("수색(search)이 돌고 있을 때 보낸 단서가 해석되어 목표가 바뀝니다. 해석은 5090 서버(약 2 초).")
+        self.chat_sys("수색(search)이 돌고 있을 때 보낸 단서가 해석되어 목표가 바뀝니다. 해석은 NX 의 미세조정 Qwen (약 2.5 초, 수색 시작 때 자동으로 켜짐).")
         return box
 
     def build_tabs(self):
