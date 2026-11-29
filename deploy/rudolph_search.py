@@ -226,7 +226,16 @@ def rebuild_from_pgo():
             return
         g.rebuild(S["pgo_pts"], kf[:, :3])
         S["known"] = g.known()
-    s.set_map(S["known"])
+    # the robot's trail and where it stands now are free (a robot cell left UNKNOWN by the terrain blocked all plans)
+    k = S["known"]
+    fr = int(math.ceil(0.35 / CELL))
+    pts = list(S["trail"][::3]) + ([S["pose"][:2]] if S["pose"] else [])
+    for x, y in pts:
+        r, c = g.cell(x, y)
+        r0, r1, c0, c1 = max(0, r - fr), min(g.n, r + fr + 1), max(0, c - fr), min(g.n, c + fr + 1)
+        sub = k[r0:r1, c0:c1]
+        sub[sub != OCC] = FREE
+    s.set_map(k)
     done = S["kf_done"]
     n = min(len(done), len(kf))
     moved = n > 0 and float(np.hypot(*(kf[:n, :2] - done[:n, :2]).T).max()) > 0.3

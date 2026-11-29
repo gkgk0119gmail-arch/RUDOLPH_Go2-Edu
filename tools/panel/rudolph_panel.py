@@ -255,7 +255,15 @@ class Panel(QMainWindow):
         self.nav_follow.toggled.connect(lambda on: (self.nav_x.setEnabled(not on), self.nav_y.setEnabled(not on)))
         self.nav_x.setEnabled(False)
         self.nav_y.setEnabled(False)
-        for w in [self.nav_follow, self.nav_plan, self.nav_x, self.nav_y, self.nav_v]:
+        self.nav_vmax = QDoubleSpinBox()
+        self.nav_vmax.setRange(0.2, 1.0)
+        self.nav_vmax.setSingleStep(0.1)
+        self.nav_vmax.setDecimals(1)
+        self.nav_vmax.setValue(0.5)
+        self.nav_vmax.setPrefix("최대 ")
+        self.nav_vmax.setToolTip("전진 속도 상한 [m/s] (후진 0.3, 옆 0.25, 회전 0.8 rad/s, 명령 완화 0.6).\n"
+                                 "학생 정책은 v 입력과 상관없이 1.0 m/s 까지 걸으려 함 (11-29 두 번 넘어짐)")
+        for w in [self.nav_follow, self.nav_plan, self.nav_x, self.nav_y, self.nav_v, self.nav_vmax]:
             h.addWidget(w)
         btn(h, "시작", self.nav_start)
         btn(h, "정지", lambda: self.cmd(["stop", "nav"]), "항법만 내림 — 하위 보행은 0.5 초 뒤 제자리 서기")
@@ -388,13 +396,14 @@ class Panel(QMainWindow):
             return
         plan = "plan" if self.nav_plan.isChecked() else "direct"
         if self.nav_follow.isChecked():
-            args = ["start", "nav", "", "", v, plan]
+            args = ["start", "nav", "", "", v, plan, "%.1f" % self.nav_vmax.value()]
             what = "수색/rviz 목표(/goal_pose)"
         else:
             x, y = "%.1f" % self.nav_x.value(), "%.1f" % self.nav_y.value()
-            args = ["start", "nav", x, y, v, plan]
+            args = ["start", "nav", x, y, v, plan, "%.1f" % self.nav_vmax.value()]
             what = "앞 %s m, 왼쪽 %s m" % (x, y)
         what += " · " + ("경로 계획 켬 (숙여 통과 포함)" if plan == "plan" else "경로 계획 끔 (곧장)")
+        what += " · 전진 최대 %.1f m/s" % self.nav_vmax.value()
         if self.ask("항법 시작 (LIVE)", "목표: %s, 속도 %s\n\n로봇이 걸어갑니다. 리모컨 스틱을 움직이면 바로 사람이 잡습니다."
                     % (what, v)):
             self.cmd(args)

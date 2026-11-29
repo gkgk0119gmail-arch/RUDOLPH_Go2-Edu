@@ -305,7 +305,7 @@ class LiveSearch(Search):
 
     def next_goal(self):
         """-> (goal cell or None, travel-time map). None when nothing reachable is left unsearched."""
-        if self.plan_map[self.pos] == OCC:           # inflated obstacle under the robot: plan from the raw map
+        if self.plan_map[self.pos] != FREE:          # inflated obstacle or an unknown cell under the robot: it stands there
             self.plan_map = self.plan_map.copy()
             self.plan_map[self.pos] = FREE
         # plan only inside the mapped area (+ margin): the full 60 m square is mostly unknown and 10x slower on the NX

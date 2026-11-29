@@ -20,7 +20,7 @@
 #     start sensors          Hesai + RealSense (848x480 항법 시야)
 #     start slam             FAST-LIO2 + Hesai + RealSense 848x480 (센서 포함, rviz 없음)
 #     start low <v6c|v3c|old|..> <remote|topic>   HiPAN 하위 보행 LIVE (스포츠 모드 해제·로봇 누운 상태)
-#     start nav [x y] [v] [plan|direct]   HiPAN 항법 LIVE. x y 없으면 /goal_pose(수색·rviz)가 목표.
+#     start nav [x y] [v] [plan|direct] [최대속도]   HiPAN 항법 LIVE (전진 최대 기본 0.5 m/s, 회전 0.8, 완화 0.6). x y 없으면 /goal_pose(수색·rviz)가 목표.
 #                            plan(기본) = 경로 계획(clearance_map: 막힘/숙여 통과/통과 지도 + Dijkstra, 2 m 앞 경유점)
 #     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감). 단서 해석기(rd_parser)가 없으면 먼저 띄움
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
@@ -201,7 +201,10 @@ start)
         v="${5:-0.3}"; [[ "$v" =~ ^0?\.[0-9]+$|^1(\.0+)?$ ]] || { echo "✗ 속도 v (0~1): $v"; exit 1; }
         pl="--planner"
         case "${6:-plan}" in plan) ;; direct) pl="" ;; *) echo "✗ plan|direct: ${6:-}"; exit 1 ;; esac
-        run_in_tmux nav "source env.sh; cd deploy; export OPENBLAS_NUM_THREADS=1; nice -n 5 python3 run_hipan_nav.py $g --v_des $v $pl --live" ;;
+        # 속도 제한 (2026-11-29: 학생 정책이 v_des 0.3 에도 0.64-1.0 m/s 로 걸어 사람이 뒤로 당기다 두 번 넘어짐)
+        vm="${7:-0.5}"; [[ "$vm" =~ ^0?\.[0-9]+$|^1(\.0+)?$ ]] || { echo "✗ 최대 속도 (0~1): $vm"; exit 1; }
+        lim="--vx -0.3 $vm --vy 0.25 --wz 0.8 --smooth 0.6"
+        run_in_tmux nav "source env.sh; cd deploy; export OPENBLAS_NUM_THREADS=1; nice -n 5 python3 run_hipan_nav.py $g --v_des $v $pl $lim --live" ;;
     terrain)
         has fastlio_mapping || { echo "✗ SLAM(FAST-LIO)이 먼저 돌아야 합니다"; exit 1; }
         run_in_tmux terrain "source env.sh; cd deploy; nice -n 5 python3 terrain_node.py" ;;

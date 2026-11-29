@@ -223,6 +223,18 @@ class TerrainMap(ClearanceGrid):
         h = self.hits[r0:r1, c0:c1].astype(np.int32)
         return (h >= self.min_scans) & (np.minimum(h, self.hit_cap) >= self.carve_ratio * self.miss[r0:r1, c0:c1])
 
+    def classes(self, win=None):
+        """ClearanceGrid classes + free where the LiDAR saw through: a 16-beam scan puts floor points on rings, so
+        'floor seen' alone leaves the cells between the rings UNKNOWN and the free space falls apart into islands
+        (11-29 corridor run: 154 free pieces, the robot's own cell unknown -> no reachable goal). A cell crossed by
+        rays at obstacle heights (>= 2 carving scans) with nothing occupied is free."""
+        cls, gap = super().classes(win)
+        r0, r1, c0, c1 = win if win is not None else (0, self.n, 0, self.n)
+        seen = self.miss[r0:r1, c0:c1].max(2) >= 2 * self.carve_every
+        empty = ~self._occupied(r0, r1, c0, c1).any(2)
+        cls[(cls == UNKNOWN) & seen & empty] = FREE
+        return cls, gap
+
     def heights(self, cls, gap, win):
         """2.5D view of a classes() window: one (x, y, z, class) per known cell, map frame.
         z = top of the obstacle (BLOCK), the overhead gap (CREEP), the floor (FREE)."""
