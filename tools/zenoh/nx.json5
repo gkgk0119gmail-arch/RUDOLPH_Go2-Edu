@@ -19,7 +19,9 @@
         publishers: [
           "^/tf$", "^/tf_static$",              // ★ 솎지 않는다 (여러 노드가 섞여 있어 특정 변환이 빠진다)
           "^/robot_description$",               // 로봇 모델 URDF (transient local, 한 번). 다리는 /tf (robot_state_publisher ← /joint_states)
-          "^/map_cloud$",                       // 누적 지도 (10 cm 복셀, transient local)
+          "^/pgo/map$",                         // ★ 루프 클로저로 보정된 지도 (제어판 SLAM 은 PGO 항상 켬, transient local)
+          "^/pgo/path$", "^/pgo/loops$",        // 보정된 경로, 루프 연결선
+          "^/map_cloud$",                       // 누적 지도 (PGO 끈 SLAM 일 때만, 10 cm 복셀, transient local)
           "^/cloud_registered_body$",           // 현재 스캔 (SLAM 켰을 때)
           "^/lidar_points$",                    // Hesai 원본 스캔 (센서만 켰을 때도 나옴, hesai_lidar 좌표, 장당 1.66 MB)
           "^/path$", "^/Odometry$",
@@ -33,6 +35,9 @@
         subscribers: [ "^/goal_pose$", "^/clicked_point$" ],
       },
       pub_max_frequencies: [
+        "^/pgo/map$=0.2",
+        "^/pgo/path$=1",
+        "^/pgo/loops$=1",
         "^/map_cloud$=0.2",
         "^/cloud_registered_body$=2",
         "^/lidar_points$=1",

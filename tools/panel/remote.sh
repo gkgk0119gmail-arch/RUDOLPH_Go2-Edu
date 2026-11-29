@@ -49,8 +49,21 @@ procs () { ps -eo args= | grep -v -e '^tmux' -e 'remote.sh'; }
 has () { case "$PROCS" in *"$1"*) return 0 ;; esac; return 1; }
 flag () { if has "$2"; then echo "$1=1"; else echo "$1=0"; fi; }
 sess () { tmux has-session -t "rd_$1" 2>/dev/null; }
-# 그 tmux 창에서 작업이 아직 돌고 있나 (run_in_tmux 는 script 로 띄운다. 끝나면 창에 bash 만 남는다)
-sess_live () { [ "$(tmux display -p -t "rd_$1" '#{pane_current_command}' 2>/dev/null)" = script ]; }
+# 그 작업이 rd_<작업> tmux 창 안에서 돌고 있나: 작업 프로세스의 부모를 거슬러 올라가 창의 셸(pane_pid)이 나오는지.
+#   (창이 남아 있어도 작업이 끝났거나, 제어판 밖에서 띄운 것이면 아니다. pane_current_command 는 바깥 bash 를 보여 줘 못 쓴다)
+sess_live () {
+    local pp p q n
+    pp="$(tmux display -p -t "rd_$1" '#{pane_pid}' 2>/dev/null)" || return 1
+    [ -n "$pp" ] || return 1
+    for p in $(pids_of "$(pat_of "$1")"); do
+        q="$p"; n=0
+        while [ -n "$q" ] && [ "$q" -gt 1 ] && [ $n -lt 20 ]; do
+            [ "$q" = "$pp" ] && return 0
+            q="$(ps -o ppid= -p "$q" 2>/dev/null | tr -d ' ')"; n=$((n + 1))
+        done
+    done
+    return 1
+}
 
 # 작업별 '살아 있음' 판정에 쓰는 프로세스 이름 (패널 밖에서 띄운 것도 잡힌다)
 pat_of () {
@@ -87,6 +100,8 @@ status)
     light
     PROCS="$(procs)"
     for j in $JOBS; do
+        # SLAM(slam_mapping.sh)은 센서를 자식으로 같이 띄운다 — 그건 '센서만' 이 아니다
+        if [ "$j" = sensors ] && has slam_mapping.sh; then echo "sensors=0"; echo "sensors_tmux=0"; continue; fi
         if has "$(pat_of $j)"; then echo "$j=1"; else echo "$j=0"; fi
         if sess_live "$j"; then echo "${j}_tmux=1"; else echo "${j}_tmux=0"; fi
     done
@@ -135,7 +150,9 @@ start)
     slam)
         has start_sensors.sh && { echo "✗ '센서만' 이 돌고 있습니다 — 먼저 정지하세요 (SLAM 이 센서를 같이 띄웁니다)"; exit 1; }
         has fastlio_mapping && { echo "✗ FAST-LIO 가 이미 돌고 있습니다 (제어판 밖에서 띄운 SLAM) — SLAM 정지 후 다시 시작하세요"; exit 1; }
-        run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=false" ;;
+        # ★ 루프 클로저(PGO) 항상 켬: 없으면 드리프트 전후 스캔이 그대로 쌓여 지도가 두 겹이 된다 (2026-11-29).
+        #   보정된 지도 /pgo/map, 저장 /pgo/save_map. 항법·수색은 FAST-LIO 원본(/Odometry, /cloud_registered)을 그대로 쓴다
+        run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=true" ;;
     low)
         m="${3:-v6c}"; s="${4:-remote}"
         [[ "$m" =~ ^[A-Za-z0-9_]+$ ]] || { echo "✗ 모델 이름: $m"; exit 1; }
@@ -167,6 +184,10 @@ stop)
         # ★ kill 금지: 노드가 스스로 서기 → 앉기 → 종료
         "$ROOT/deploy/stop_hipan_low.sh" ;;
     sensors|slam|nav|search)
+        PROCS="$(procs)"
+        if [ "$job" = sensors ] && has slam_mapping.sh; then
+            echo "✗ 지금 센서는 SLAM 이 띄운 것입니다 — 'SLAM 정지' 로 같이 끄세요 (센서만 끄면 SLAM 이 라이다 없이 남습니다)"; exit 1
+        fi
         if sess_live "$job" && [ -n "$(pids_of "$(pat_of "$job")")" ]; then
             tmux send-keys -t "rd_$job" C-c
         else

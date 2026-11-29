@@ -33,8 +33,36 @@ Visualization Manager:
       TF Prefix: ""
       Update Interval: 0
     - Class: rviz_default_plugins/PointCloud2
-      Name: 지도 (/map_cloud, 5초마다)
+      Name: 지도 (루프 보정, /pgo/map)
       Enabled: true
+      Topic:
+        Value: /pgo/map
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Style: Points
+      Size (Pixels): 2
+      Alpha: 0.8
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: false
+      Min Value: -0.6
+      Max Value: 2.5
+      Decay Time: 0
+    - Class: rviz_default_plugins/Path
+      Name: 보정된 경로 (/pgo/path)
+      Enabled: true
+      Topic:
+        Value: /pgo/path
+      Color: 120; 200; 255
+    - Class: rviz_default_plugins/Marker
+      Name: 루프 (/pgo/loops)
+      Enabled: true
+      Topic:
+        Value: /pgo/loops
+    - Class: rviz_default_plugins/PointCloud2
+      Name: 지도 (PGO 끈 SLAM, /map_cloud)
+      Enabled: false
       Topic:
         Value: /map_cloud
         Reliability Policy: Reliable

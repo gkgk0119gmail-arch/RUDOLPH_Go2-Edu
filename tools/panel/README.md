@@ -54,7 +54,7 @@ RUDOLPH_NX=unitree@<NX wifi 주소> python3 tools/panel/rudolph_panel.py
 - 제어판 밖(NX 바탕화면 터미널, `start_hipan_live.sh` 등)에서 띄운 것도 상태에는 `실행 중 (제어판 밖에서 띄움)` 으로 보이고 정지 버튼도 듣습니다.
   단 화면·로그 탭에는 안 나옵니다.
 - 단서 문장은 base64 로 보내서 따옴표·한글이 깨지지 않습니다. 수색 노드의 상태 줄(`[rudolph_search]: …`)이 채팅에 RUDOLPH 말풍선으로 올라옵니다.
-- 작업 명령은 NX 의 기존 스크립트와 같습니다: 센서만 = `start_sensors.sh --rs-sim`, SLAM = `slam_mapping.sh --with-realsense-sim rviz:=false pgo:=false`
+- 작업 명령은 NX 의 기존 스크립트와 같습니다: 센서만 = `start_sensors.sh --rs-sim`, SLAM = `slam_mapping.sh --with-realsense-sim rviz:=false pgo:=true` (루프 클로저 항상 켬)
   (맵 저장 = `/map_accumulator/save_map`), 하위 보행 = `start_hipan_live.sh` 와 같은 가중치 표, 항법 = `run_hipan_nav.py --live`, 수색 = `rudolph_search.py [--live]`.
 
 ## 보통 순서
