@@ -48,7 +48,9 @@ def main():
     ims = align([r[:, x0:x1] for r in raw])
     bg, fr = ims[0], ims[1:]
     A = masks_for(fr, bg, thresh=26, min_area_frac=0.002, keep=1, feather=2.5)
-    alphas = [0.5, 0.95, 0.8]
+    A[1] = masks_for([fr[1]], bg, thresh=26, min_area_frac=0.002, keep=1, feather=1.2)[0]   # crouch: crisp, opaque
+    A[1] = np.clip(A[1] * 1.4, 0, 1)
+    alphas = [0.45, 1.0, 0.45]                         # before / after translucent, the crouch fully opaque
     # path band on the floor, drawn into the background layer so every robot sits on top of it
     Hh, Ww = bg.shape[:2]
     foot = [track_point(a, "bottom") for a in A]
