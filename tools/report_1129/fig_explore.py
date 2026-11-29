@@ -85,7 +85,7 @@ def clue_marks(ax, b):
 def tracks():
     fig = plt.figure(figsize=(16, 9))
     title(fig, "같은 건물, 같은 탐사 방식(순회경로) — 단서에 따라 경로가 바뀐다",
-          f"2D 가상 건물 (시드 {TRACK_SEED}) · 요구조자 6명 중 3명이 단서로 지목됨 · 선 색 = 시간 (보라 → 노랑) · ● 찾음 ✕ 못 찾음 · 단서✗ = 틀린 단서")
+          f"대표 예시 1개 건물 (시드 {TRACK_SEED}, 단서 효과가 큰 편) · 30개 건물 평균은 276 / 228 / 240 초 (r3_find_curves_bars 참고) · 선 색 = 시간 · ● 찾음 ✕ 못 찾음 · 단서✗ = 틀린 단서")
     lc = None
     for i, (cond, name, col) in enumerate(COND):
         r = RUNS[(TRACK_SEED, "G tour-1m", cond)]

@@ -206,10 +206,16 @@ def flow():
         clue.setdefault("certainty", "high")
         facing = FACING[cid]
         p = B.clue_prior(g, cell, origin, facing, clue)
-        ax = fig.add_axes([0.585, y0 - h, 0.235, h])
+        ax = fig.add_axes([0.585, y0 - h, 0.2, h])
         img = np.where(g == S2.OCC, np.nan, p)
         ax.imshow(np.where(g == S2.OCC, 1.0, np.nan), cmap="Greys", vmin=0, vmax=1.6, interpolation="nearest")
-        im = ax.imshow(img, cmap="inferno_r", interpolation="nearest", vmin=0, vmax=np.nanmax(img))
+        pk = np.where(g == S2.OCC, np.nan, p * 100)           # % of the person per cell
+        im = ax.imshow(pk, cmap="YlOrRd", interpolation="nearest", vmin=0, vmax=np.nanmax(pk))
+        cax = fig.add_axes([0.79, y0 - h + 0.06, 0.006, h - 0.11])
+        cb = fig.colorbar(im, cax=cax)
+        cb.outline.set_visible(False)
+        cb.ax.tick_params(labelsize=7.5, length=2)
+        fig.text(0.793, y0 - 0.035, "칸당\n확률 %", fontsize=7.5, color=MUTED, ha="center", va="bottom")
         ax.plot(origin[1], origin[0], "o", ms=9, mfc="cyan", mec="k", zorder=5)
         L = 4.0 / cell                      # reporter's facing, 4 m arrow
         ax.annotate("", xy=(origin[1] + L * np.cos(facing), origin[0] - L * np.sin(facing)), xytext=(origin[1], origin[0]),
@@ -223,15 +229,15 @@ def flow():
             s_.set_color("#c9ced6")
         rr = B.CERTAINTY_R[clue["certainty"]]
         # side text
-        fig.text(0.83, y0 - 0.03, f"확신도 {clue['certainty']} → 믿음 r = {rr}", fontsize=11.5, weight="bold",
+        fig.text(0.845, y0 - 0.03, f"확신도 {clue['certainty']} → 믿음 r = {rr}", fontsize=11, weight="bold",
                  color=CLUE, va="top")
         expl = {
-            "L063": "오른쪽 30 m 부채꼴 × 고리에 90 %.\n'안쪽 복도 → 오른쪽 → 네 번째 방'은\n방 라벨이 생기면 그 방으로 모음",
-            "L028": "'~것 같아요' → mid:\n60 %만 부채꼴에, 40 %는\n건물 전체에 고르게.\n'마지막 방'은 방 라벨이 생기면 사용",
+            "L063": "오른쪽 30 m 부채꼴 ×\n고리에 90 %.\n'안쪽 복도 → 오른쪽 →\n네 번째 방'은 방 라벨이\n생기면 그 방으로 모음",
+            "L028": "'~것 같아요' → mid:\n60 %만 부채꼴에,\n40 %는 건물 전체에.\n'마지막 방'은 방 라벨이\n생기면 사용",
             "L092": "'잘 모르겠지만' → low:\n30 %만 부채꼴에.\n지도가 거의 고르게 퍼짐",
         }[cid]
-        fig.text(0.83, y0 - 0.075, expl, fontsize=10.5, color=INK, va="top", linespacing=1.55)
-    note(fig, "지도: 2D 시뮬 건물(시드 7) · ● 제보자, 화살표 = 제보자 정면 (예시마다 단서가 복도 쪽을 향하도록 둠) · 색 척도는 지도마다 자기 최댓값 기준이라 믿음이 낮을수록 배경(균일 분포)이 진해짐 · 회색 = 벽. "
+        fig.text(0.845, y0 - 0.075, expl, fontsize=10.5, color=INK, va="top", linespacing=1.55)
+    note(fig, "지도: 2D 시뮬 건물(시드 7) · ● 제보자, 화살표 = 제보자 정면 (예시마다 단서가 복도 쪽을 향하도록 둠) · 회색 = 벽\n색 = 칸당 확률 (진할수록 높음, 색 막대는 지도마다 다름) · 믿음이 낮을수록 확률이 건물 전체로 퍼짐 · "
               "이후 카메라로 본 칸은 (1 − 0.8)배로 깎고, 시간이 지나면 이웃 칸으로 번짐")
     save(fig, "r2_clue_to_map.png")
 
