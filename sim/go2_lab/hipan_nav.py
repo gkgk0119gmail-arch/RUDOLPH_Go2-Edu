@@ -381,6 +381,7 @@ class NavVecEnv:
         self.c_lo, self.c_hi, self.c_nom = t(C_LO), t(C_HI), t(C_NOM)
         self.a_nom = (self.c_nom - (self.c_lo + self.c_hi) / 2) / ((self.c_hi - self.c_lo) / 2)
         self.cmd = self.c_nom.repeat(self.num_envs, 1)
+        self.cmd_filter = None  # optional f(venv, cmd [n, 5]) -> cmd, e.g. SafetyFilter
         self.a1 = self.a_nom.repeat(self.num_envs, 1)
         self.a2 = self.a1.clone()
         cs = u.scene["contact_forces"]
@@ -434,6 +435,8 @@ class NavVecEnv:
         a = actions.to(self.device)
         ac = a.clamp(-1.0, 1.0)
         self.cmd = (self.c_lo + self.c_hi) / 2 + ac * (self.c_hi - self.c_lo) / 2
+        if self.cmd_filter is not None:
+            self.cmd = self.cmd_filter(self, self.cmd)
         ns.arrivals.zero_()
         done = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         tout = torch.zeros_like(done)
@@ -526,3 +529,60 @@ class HipanNavPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         value_loss_coef=1.0, use_clipped_value_loss=True, clip_param=0.2, entropy_coef=0.01, num_learning_epochs=5,
         num_mini_batches=4, learning_rate=1.0e-3, schedule="adaptive", gamma=0.995, lam=0.95, desired_kl=0.01,
         max_grad_norm=1.0)
+
+
+STEP_MAX, GAP_CROUCH, GAP_STAND = 0.14, 0.31, 0.51
+
+
+class SafetyFilter:
+    """Command filter between the pilot (nav student / joystick) and the low level: blocks only what the robot cannot
+    pass. Cells: floor clutter <= STEP_MAX -> walkable, overhead gap >= GAP_CROUCH -> passable with the body height
+    capped at gap - top (top = body-to-head-top offset), anything else -> blocked. Along the commanded translation the
+    body footprint is swept 0..look m: blocked at <= stop m -> the commanded speed component towards it goes to 0,
+    blocked further -> linear slow-down; gaps under the swept footprint cap the height command (never a stop).
+    Turning in place and motion away from obstacles are never touched. Uses the privileged world grid here (= perfect
+    perception); the robot uses deploy/clearance_map.py classes."""
+
+    def __init__(self, ns, look=0.5, stop=0.10, top=0.20, foot_x=(-0.30, 0.40), foot_y=(-0.16, 0.16)):
+        dev = ns.dev
+        self.ns, self.look, self.stop, self.top = ns, look, stop, top
+        fx, fy = torch.linspace(*foot_x, 8, device=dev), torch.linspace(*foot_y, 5, device=dev)
+        X, Y = torch.meshgrid(fx, fy, indexing="ij")
+        self.fx, self.fy = X.flatten(), Y.flatten()                       # [F] body-frame footprint
+        self.s = torch.linspace(0.0, look, 6, device=dev)                  # sweep offsets [S]
+        e, c = ns.elev, ns.clear
+        flat = e <= 1e-3
+        self.gap = torch.where(flat, c, torch.where(e <= STEP_MAX, torch.full_like(c, 9.0), torch.zeros_like(c)))
+        self.stats = dict(steps=0, stop=0, slow=0, crouch=0)
+
+    def __call__(self, venv, cmd):
+        r = venv.unwrapped.scene["robot"].data
+        p, yaw = r.root_pos_w.torch[:, :2], r.heading_w.torch
+        v = cmd[:, :2]
+        sp = v.norm(dim=1)
+        d = v / sp.clamp(min=1e-6)[:, None]                                # body-frame unit direction
+        bx = self.fx[None, None] + self.s[None, :, None] * d[:, 0, None, None]   # [n, S, F]
+        by = self.fy[None, None] + self.s[None, :, None] * d[:, 1, None, None]
+        c, sn = torch.cos(yaw)[:, None, None], torch.sin(yaw)[:, None, None]
+        wx, wy = p[:, 0, None, None] + c * bx - sn * by, p[:, 1, None, None] + sn * bx + c * by
+        ix, iy = (wx / nw.RES).floor().long(), (wy / nw.RES).floor().long()
+        H, W = self.gap.shape
+        inside = (ix >= 0) & (ix < H) & (iy >= 0) & (iy < W)
+        g = torch.where(inside, self.gap[ix.clamp(0, H - 1), iy.clamp(0, W - 1)], torch.zeros_like(wx))
+        gmin = g.amin(2)                                                   # [n, S] tightest gap per offset
+        moving = sp > 0.05
+        blocked = (gmin < GAP_CROUCH) & moving[:, None]
+        blocked[:, 0] = False                                              # the spot it stands on: never a reason to freeze
+        k = torch.arange(len(self.s), device=cmd.device)[None].expand_as(blocked)
+        first = torch.where(blocked, self.s[k], torch.full_like(gmin, 1e3)).amin(1)  # distance to the first block
+        scale = ((first - self.stop) / (self.look - self.stop)).clamp(0.0, 1.0)
+        out = cmd.clone()
+        out[:, :2] = v * scale[:, None]
+        ok = torch.where(gmin < GAP_CROUCH, torch.full_like(gmin, 9.0), gmin)  # blocked cells stop, they never crouch
+        gap_route = torch.where(moving[:, None], ok, ok[:, :1]).amin(1)
+        hcap = (gap_route - self.top).clamp(min=0.12)
+        out[:, 3] = torch.minimum(cmd[:, 3], hcap)
+        st = self.stats
+        st["steps"] += int(cmd.shape[0]); st["stop"] += int((scale == 0).sum()); st["slow"] += int(((scale > 0) & (scale < 1)).sum())
+        st["crouch"] += int((out[:, 3] < cmd[:, 3] - 1e-4).sum())
+        return out

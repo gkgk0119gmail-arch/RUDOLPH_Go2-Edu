@@ -29,6 +29,10 @@ ap.add_argument("--cols", type=int, default=6)
 ap.add_argument("--seed", type=int, default=11, help="world seed (teacher trained on 1, student on 3)")
 ap.add_argument("--pgcl", action="store_true", help="keep the sub-goals (teacher only; default: final goal)")
 ap.add_argument("--carrot", type=float, default=0.0, help="observed goal = reference path point this far ahead (m)")
+ap.add_argument("--filter", action="store_true", help="SafetyFilter between the pilot and the low level")
+ap.add_argument("--pilot", default="policy", choices=["policy", "path", "straight"],
+                help="path = joystick stand-in: 0.5 m/s towards the reference path 1 m ahead, height 0.30, no obstacle sense; "
+                     "straight = same towards the final goal (drives into walls)")
 ap.add_argument("--switch", type=float, default=0.0, help="per-step probability of a goal change")
 add_launcher_args(ap)
 args = ap.parse_args()
@@ -55,6 +59,13 @@ with launch_simulation(cfg, args):
     actor = runner.alg.actor.eval()
     ns.final_only = not args.pgcl
     ns.carrot_m = args.carrot
+    filt = None
+    if args.filter:
+        from go2_lab.hipan_nav import SafetyFilter
+
+        filt = venv.cmd_filter = SafetyFilter(ns)
+    if args.pilot == "path":
+        ns.carrot_m = 1.0
     env.reset()
     obs = venv._observe()
     if args.student:
@@ -74,7 +85,14 @@ with launch_simulation(cfg, args):
     steps = 0
     while (out < 0).any() and steps < 700:
         with torch.no_grad():
-            if args.student:
+            if args.pilot in ("path", "straight"):
+                gf = ns.goal_feat()                                       # carrot in the yaw frame
+                ang = torch.atan2(gf[:, 1], gf[:, 0])
+                c = venv.c_nom.repeat(n, 1)
+                c[:, 0] = 0.5 * ang.cos().clamp(min=0.0)
+                c[:, 2] = (1.5 * ang).clamp(-1.0, 1.0)
+                a = (c - (venv.c_lo + venv.c_hi) / 2) / ((venv.c_hi - venv.c_lo) / 2)
+            elif args.student:
                 a, _, h = net.step(obs["depth"], torch.cat([obs["nav"], obs["est"]], 1), h)
             else:
                 a = actor(obs)
@@ -108,10 +126,12 @@ with launch_simulation(cfg, args):
         res[name] = summ((rows > lo) & (rows <= hi))
     for name, lo, hi in (("path<6m", 0, 6), ("path6-10m", 6, 10), ("path>10m", 10, 99)):
         res[name] = summ((L >= lo) & (L < hi))
+    if filt is not None:
+        res["filter"] = {k: (v / max(filt.stats['steps'], 1) if k != 'steps' else v) for k, v in filt.stats.items()}
     for k, v in res.items():
         print(k, v, flush=True)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(dict(teacher=args.teacher, student=args.student, seed=args.seed,
-                                                  switch=args.switch, pgcl=args.pgcl, carrot=args.carrot, results=res), indent=1))
+                                                  switch=args.switch, pgcl=args.pgcl, carrot=args.carrot, filter=args.filter, pilot=args.pilot, results=res), indent=1))
     env.close()

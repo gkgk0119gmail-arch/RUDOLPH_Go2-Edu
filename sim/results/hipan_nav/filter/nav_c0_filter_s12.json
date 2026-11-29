@@ -1,0 +1,88 @@
+{
+ "teacher": "logs/rsl_rl/hipan_nav/2026-11-26_13-27-15_teacher_v2_upright/model_4998.pt",
+ "student": "weights/go2_hipan_nav_student_v2.pt",
+ "seed": 12,
+ "switch": 0.0,
+ "pgcl": false,
+ "carrot": 0.0,
+ "filter": true,
+ "pilot": "policy",
+ "results": {
+  "all": {
+   "n": 480,
+   "success": 0.85,
+   "fall": 0.069,
+   "timeout": 0.081,
+   "unfinished": 0.0,
+   "time_s": 9.2,
+   "speed": 0.84,
+   "crouch_share": 0.1
+  },
+  "easy": {
+   "n": 240,
+   "success": 0.896,
+   "fall": 0.05,
+   "timeout": 0.054,
+   "unfinished": 0.0,
+   "time_s": 9.0,
+   "speed": 0.86,
+   "crouch_share": 0.07
+  },
+  "mid": {
+   "n": 120,
+   "success": 0.792,
+   "fall": 0.075,
+   "timeout": 0.133,
+   "unfinished": 0.0,
+   "time_s": 8.7,
+   "speed": 0.85,
+   "crouch_share": 0.11
+  },
+  "hard": {
+   "n": 120,
+   "success": 0.817,
+   "fall": 0.1,
+   "timeout": 0.083,
+   "unfinished": 0.0,
+   "time_s": 10.3,
+   "speed": 0.79,
+   "crouch_share": 0.148
+  },
+  "path<6m": {
+   "n": 188,
+   "success": 0.931,
+   "fall": 0.027,
+   "timeout": 0.043,
+   "unfinished": 0.0,
+   "time_s": 5.7,
+   "speed": 0.83,
+   "crouch_share": 0.087
+  },
+  "path6-10m": {
+   "n": 181,
+   "success": 0.845,
+   "fall": 0.094,
+   "timeout": 0.061,
+   "unfinished": 0.0,
+   "time_s": 10.1,
+   "speed": 0.86,
+   "crouch_share": 0.108
+  },
+  "path>10m": {
+   "n": 111,
+   "success": 0.721,
+   "fall": 0.099,
+   "timeout": 0.18,
+   "unfinished": 0.0,
+   "time_s": 15.3,
+   "speed": 0.82,
+   "crouch_share": 0.108
+  },
+  "filter": {
+   "steps": 261120,
+   "stop": 0.01803002450980392,
+   "slow": 0.00975796568627451,
+   "crouch": 0.025658700980392156
+  }
+ }
+}
