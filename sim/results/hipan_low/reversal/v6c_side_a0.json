@@ -1,0 +1,133 @@
+{
+ "ckpt": "logs/rsl_rl/hipan_low/2026-11-29_00-04-39_teacher_v6/model_14494.pt",
+ "student": "weights/go2_hipan_low_student_v6c.pt",
+ "accel": 0.0,
+ "rows": [
+  {
+   "before_vx": 0.5,
+   "before_vy": 0.0,
+   "before_wz": 0.0,
+   "height": 0.3,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.5,
+   "before_vy": 0.0,
+   "before_wz": 0.0,
+   "height": 0.2,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.5,
+   "before_vy": 0.0,
+   "before_wz": 1.2,
+   "height": 0.3,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.5,
+   "before_vy": 0.0,
+   "before_wz": 1.2,
+   "height": 0.2,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.9,
+   "before_vy": 0.0,
+   "before_wz": 0.0,
+   "height": 0.3,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.9,
+   "before_vy": 0.0,
+   "before_wz": 0.0,
+   "height": 0.2,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.9,
+   "before_vy": 0.0,
+   "before_wz": 1.2,
+   "height": 0.3,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.9,
+   "before_vy": 0.0,
+   "before_wz": 1.2,
+   "height": 0.2,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 1.0,
+   "before_vy": 0.0,
+   "before_wz": 0.0,
+   "height": 0.3,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 1.0,
+   "before_vy": 0.0,
+   "before_wz": 0.0,
+   "height": 0.2,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 1.0,
+   "before_vy": 0.0,
+   "before_wz": 1.2,
+   "height": 0.3,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 1.0,
+   "before_vy": 0.0,
+   "before_wz": 1.2,
+   "height": 0.2,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.2,
+   "before_vy": -0.34,
+   "before_wz": -0.9,
+   "height": 0.3,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  },
+  {
+   "before_vx": 0.2,
+   "before_vy": -0.34,
+   "before_wz": -0.9,
+   "height": 0.2,
+   "n": 64,
+   "fell_before_switch": 0.0,
+   "fell_after_switch": 0.0
+  }
+ ]
+}
