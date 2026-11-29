@@ -556,6 +556,38 @@ class HipanLowV6EnvCfg(HipanLowV5EnvCfg):
         self.rewards.stance_long.weight = -1.5
 
 
+def feet_load_balance(env, sensor_cfg: SceneEntityCfg, rear_min: float = 0.20, alpha: float = 0.02,
+                      lr_weight: float = 0.5):
+    """Penalty on a front-heavy / lopsided stance (real Go2 2026-11-29: two falls, both with RR lifted by a small left
+    lean; v6c put 35 / 33 / 17 / 15 % of the normal force on FL / FR / RL / RR in sim AND on the robot, so a rear leg
+    carried ~15 %). Per robot an EMA (~1 s at 50 Hz) of each foot's share of the total normal force;
+    penalty = sum over rear feet of max(rear_min - share, 0) + lr_weight * (|FL - FR| + |RL - RR|).
+    Feet order FL FR RL RR."""
+    cs = env.scene.sensors[sensor_cfg.name]
+    fz = _t(cs.data.net_forces_w)[:, sensor_cfg.body_ids, 2].abs()
+    share = fz / fz.sum(1, keepdim=True).clamp(min=1.0)
+    ema = getattr(env, "_load_ema", None)
+    if ema is None or ema.shape != share.shape:
+        ema = env._load_ema = torch.full_like(share, 0.25)
+    fresh = env.episode_length_buf <= 1
+    ema[fresh] = 0.25
+    ema.mul_(1.0 - alpha).add_(alpha * share)
+    rear = (rear_min - ema[:, 2:4]).clamp(min=0.0).sum(1)
+    lr = (ema[:, 0] - ema[:, 1]).abs() + (ema[:, 2] - ema[:, 3]).abs()
+    return rear + lr_weight * lr
+
+
+@configclass
+class HipanLowV7EnvCfg(HipanLowV6EnvCfg):
+    """Fine-tune from teacher_v6 with ONE change: feet_load_balance (rear feet >= 20 % each of the normal force,
+    left / right even), weight -2.0."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards.load_balance = RewTerm(func=feet_load_balance, weight=-2.0, params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET)})
+
+
 @configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):

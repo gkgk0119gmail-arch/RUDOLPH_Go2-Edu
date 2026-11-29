@@ -31,7 +31,7 @@ ap.add_argument("--out")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.argv = sys.argv[:1]
-BEFORE = [(vx, wz) for vx in (0.5, 0.9, 1.0) for wz in (0.0, 1.2)]
+BEFORE = [(vx, 0.0, wz) for vx in (0.5, 0.9, 1.0) for wz in (0.0, 1.2)] + [(0.2, -0.34, -0.9)]  # last = real fall 1
 HEIGHTS = (0.30, 0.20)
 AFTER = (-0.5, 0.0, 0.0)
 cfg, agent = resolve_task_config("Go2-HiPAN-Low", "rsl_rl_cfg_entry_point")
@@ -77,7 +77,7 @@ with launch_simulation(cfg, args):
     bi = (idx // args.per) % len(BEFORE)
     hi = idx // (args.per * len(BEFORE))
     hc = torch.tensor(HEIGHTS, device=dev)[hi]
-    before = torch.tensor([(vx, 0.0, wz) for vx, wz in BEFORE], device=dev)[bi]
+    before = torch.tensor(BEFORE, device=dev)[bi]
     after = torch.tensor(AFTER, device=dev).expand(n, 3)
     vt, ht, rt = (u.command_manager.get_term(k) for k in ("base_velocity", "base_height", "base_roll"))
     cur = before.clone()
@@ -104,11 +104,11 @@ with launch_simulation(cfg, args):
         if t == t_sw - 1:
             fell_before = (~alive).clone()
     rows = []
-    for j, (vx, wz) in enumerate(BEFORE):
+    for j, (vx, vy, wz) in enumerate(BEFORE):
         for k, h in enumerate(HEIGHTS):
             q = (bi == j) & (hi == k)
             ok = q & ~fell_before
-            r = dict(before_vx=vx, before_wz=wz, height=h, n=int(q.sum()),
+            r = dict(before_vx=vx, before_vy=vy, before_wz=wz, height=h, n=int(q.sum()),
                      fell_before_switch=round(float(fell_before[q].float().mean()), 3),
                      fell_after_switch=round(float((~alive[ok]).float().mean()), 3) if ok.any() else None)
             rows.append(r)
