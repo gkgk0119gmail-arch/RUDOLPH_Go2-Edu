@@ -111,7 +111,7 @@ if __name__ == "__main__":
           raws, lat = p.batch([d["clue"] for d in chunk])
           for d, raw in zip(chunk, raws):
             pred, bad = S.normalize(S.extract_json(raw))
-            r = d | {"raw": raw, "pred": pred, "problems": bad, "lat": lat, "ok": S.compare(pred, d["gold"]),
+            r = {**d, "raw": raw, "pred": pred, "problems": bad, "lat": lat, "ok": S.compare(pred, d["gold"]),
                      "complexity": d.get("complexity") or S.complexity(d["gold"])}
             rows.append(r)
             f.write(json.dumps(r, ensure_ascii=False) + "\n")

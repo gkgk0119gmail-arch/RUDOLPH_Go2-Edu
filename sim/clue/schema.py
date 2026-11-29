@@ -50,7 +50,7 @@ KEYS = ("utterance", "mobility", "anchor", "direction_deg", "distance_m", "dista
 
 
 def empty() -> dict:
-    return {k: None for k in KEYS} | {"utterance": "clue", "semantic": [], "appearance": {}, "certainty": "high"}
+    return {**{k: None for k in KEYS}, "utterance": "clue", "semantic": [], "appearance": {}, "certainty": "high"}
 
 
 def complexity(c: dict) -> str:
@@ -137,7 +137,7 @@ def extract_json(text: str) -> dict | None:
 def compare(pred: dict | None, gold: dict) -> dict:
     """Per-field correctness of a parsed clue (None pred = every field wrong). distance_m within 20 %."""
     if pred is None:
-        return {k: False for k in KEYS} | {"all": False}
+        return {**{k: False for k in KEYS}, "all": False}
     r = {}
     for k in KEYS:
         p, g = pred.get(k), gold.get(k)
