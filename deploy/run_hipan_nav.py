@@ -38,6 +38,8 @@ ap.add_argument("--depth_topic", default="/camera/depth/image_rect_raw")
 # The student then gets a goal 2 m ahead on the path (as the teacher's PGCL sub-goals), not the far final goal.
 ap.add_argument("--planner", action="store_true", help="follow a planned path (needs /cloud_registered)")
 ap.add_argument("--carrot", type=float, default=2.0, help="waypoint distance along the path [m]")
+ap.add_argument("--carrot_rate", type=float, default=1.5,
+                help="max carrot movement [m/s] (re-plans made it jump > 0.7 m 22x/min on 11-29; sim carrots slide); 0 = off")
 ap.add_argument("--map_size", type=float, default=80.0, help="planning map square around the start [m]")
 ap.add_argument("--terrain", type=int, default=1,
                 help="1: plan on the shared, loop-closed, noise-cleaned /rudolph/terrain (terrain_node.py, started with "
@@ -142,7 +144,10 @@ def on_goal(m):
     S["goal"] = (m.pose.position.x, m.pose.position.y)
     if PL is not None:
         PL.set_goal(S["goal"])
-    pol.reset()
+    # no GRU reset on a goal update: in training the goal moves under the running memory (PGCL sub-goals, goal
+    # switches); a reset made the student hesitate and jerk at every one of the 267 goal changes of the 11-29 run 2
+    # (replay: |dvx| 0.21 vs 0.09 at the change, mean vx over 1 s 0.32 vs 0.46). The memory is still cleared while
+    # there is no goal, on stale input and on arrival.
     node.get_logger().info("new goal from rviz: (%.2f, %.2f)" % S["goal"])
 
 
@@ -217,6 +222,7 @@ try:
         ok = (now - S["odom_t"] < 0.4) and (now - S["depth_t"] < 0.4) and (now - S["dbg_t"] < 0.2)
         low_state = int(S["dbg"][0]) if S["dbg"] is not None else -1
         if not ok or low_state != 3 or S["goal"] is None:
+            S["carrot_f"] = None
             # not walking / stale input / no goal: stand still, clear the memory
             if not ok and n % 10 == 0:
                 node.get_logger().warn("stale input: odom %.2fs depth %.2fs low %.2fs" % (
@@ -232,7 +238,14 @@ try:
         if PL is not None:
             c_xy, path_xy, age = PL.get()
             if c_xy is not None and age < 3.0:
-                tgt = c_xy
+                tgt = np.asarray(c_xy, float)
+                if args.carrot_rate > 0 and S.get("carrot_f") is not None:
+                    dv = tgt - S["carrot_f"]
+                    lim = args.carrot_rate * 0.1
+                    nd = float(np.hypot(*dv))
+                    if nd > lim:
+                        tgt = S["carrot_f"] + dv * (lim / nd)
+                S["carrot_f"] = tgt
                 publish_plan(path_xy)
             elif n % 10 == 0:
                 node.get_logger().warn("no path (%s, %d fails): heading for the goal directly" % (
