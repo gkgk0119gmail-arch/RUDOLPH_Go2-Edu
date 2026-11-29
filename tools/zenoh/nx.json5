@@ -52,6 +52,7 @@
         "^/hipan/path$=1",
         "^/hipan/clearance$=0.5",
         "^/rudolph/terrain$=0.5",               // 공유 2.5D 지형 (1 Hz 발행, 0.1 m)
+        "^/rudolph/terrain_cloud$=0.5",         // 2.5D 보기 점구름 (2 s 마다)
       ],
     },
   },

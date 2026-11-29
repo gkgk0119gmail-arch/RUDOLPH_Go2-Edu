@@ -4,6 +4,8 @@
 
 out: /rudolph/terrain  nav_msgs/OccupancyGrid, frame map, 0.1 m, BLOCK 100 / CREEP 60 / FREE 0 / UNKNOWN -1, every 1 s
      (window around everything seen). Used by run_hipan_nav.py --planner (TerrainPlanner) and rudolph_search.py.
+     /rudolph/terrain_cloud  PointCloud2 (x y z intensity), the 2.5D view for rviz, every 2 s: one point per known
+     cell at the obstacle top (BLOCK, intensity 0), the overhead gap (CREEP, 1), the floor (FREE, 2).
 in : /cloud_registered_body + /Odometry (FAST-LIO, same stamps), /pgo/path (optimized keyframes, map frame),
      TF map -> camera_init (go2_pgo), TF body -> hesai_lidar (static, LiDAR origin for free-space rays),
      /hipan/debug (optional: the low policy's base height -> floor under the robot).
@@ -103,6 +105,19 @@ node.create_subscription(PointCloud2, "/cloud_registered_body", on_scan, 5)
 node.create_subscription(PathMsg, "/pgo/path", on_path, 2)
 node.create_subscription(Float32MultiArray, "/hipan/debug", on_dbg, 5)
 pub = node.create_publisher(OccupancyGrid, "/rudolph/terrain", 1)
+pub_cloud = node.create_publisher(PointCloud2, "/rudolph/terrain_cloud", 1)
+
+
+def cloud_msg(pts, header):
+    from sensor_msgs.msg import PointField
+    m = PointCloud2()
+    m.header = header
+    m.height, m.width = 1, len(pts)
+    m.fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+                for i, n in enumerate(("x", "y", "z", "intensity"))]
+    m.is_bigendian, m.point_step, m.row_step, m.is_dense = False, 16, 16 * len(pts), True
+    m.data = np.ascontiguousarray(pts, np.float32).tobytes()
+    return m
 
 
 def lookups():
@@ -177,7 +192,9 @@ def publish():
         w = tm.window()
         if w is None:
             return
-        cls, _ = tm.classes(w)
+        cls, gap = tm.classes(w)
+        S["pub_n"] = S.get("pub_n", 0) + 1
+        hts = tm.heights(cls, gap, w) if S["pub_n"] % 2 == 0 else None
     r0, r1, c0, c1 = w
     m = OccupancyGrid()
     m.header.frame_id, m.header.stamp = "map", node.get_clock().now().to_msg()
@@ -187,6 +204,8 @@ def publish():
     m.info.origin.orientation.w = 1.0
     m.data = OCC_VALUES[cls].reshape(-1).tolist()
     pub.publish(m)
+    if hts is not None and len(hts):
+        pub_cloud.publish(cloud_msg(hts, m.header))
     if rebuilt:
         log.info("loop closure: terrain rebuilt at %d keyframes (%.2f s)" % (len(kf), dt_rb))
     if S["n"] and S["n"] % 50 < 5:

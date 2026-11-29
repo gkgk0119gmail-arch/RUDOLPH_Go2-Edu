@@ -212,6 +212,8 @@ class Panel(QMainWindow):
             "FAST-LIO2 + PGO 루프 클로저 + Hesai + RealSense (센서 포함)")
         btn(h, "정지", lambda: self.cmd(["stop", "slam"]))
         btn(h, "맵 저장", self.save_map, "이름을 묻고 maps/<이름>.pcd 로 저장 (map_accumulator, 없으면 PGO)")
+        btn(h, "지형", lambda: self.cmd(["start", "terrain"]),
+            "공유 2.5D 지형 노드 켜기 (제어판 SLAM 은 자동으로 켬. SLAM 을 다른 곳에서 띄웠을 때만 필요)")
 
         h = row(2, "mode", "내장 보행")
         btn(h, "확인", lambda: self.cmd(["mode", "check"]))

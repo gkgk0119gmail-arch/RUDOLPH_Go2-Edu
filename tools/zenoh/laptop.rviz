@@ -101,6 +101,25 @@ Visualization Manager:
       Color Transformer: FlatColor
       Color: 120; 200; 255
       Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: 2.5D 지형 (/rudolph/terrain_cloud, 높이 = 장애물 꼭대기 · 숙여 통과 틈 · 바닥)
+      Enabled: true
+      Topic:
+        Value: /rudolph/terrain_cloud
+        Reliability Policy: Reliable
+        Depth: 1
+      Style: Boxes
+      Size (m): 0.1
+      Alpha: 1
+      Color Transformer: Intensity
+      Channel Name: intensity
+      Use rainbow: false
+      Autocompute Intensity Bounds: false
+      Min Intensity: 0
+      Max Intensity: 2
+      Min Color: 220; 40; 40
+      Max Color: 60; 200; 90
+      Decay Time: 0
     - Class: rviz_default_plugins/Map
       Name: 공유 지형 (/rudolph/terrain, 검정 막힘 · 회색 숙여 통과, 루프 보정·노이즈 제거)
       Enabled: true

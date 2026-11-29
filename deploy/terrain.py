@@ -223,6 +223,28 @@ class TerrainMap(ClearanceGrid):
         h = self.hits[r0:r1, c0:c1].astype(np.int32)
         return (h >= self.min_scans) & (np.minimum(h, self.hit_cap) >= self.carve_ratio * self.miss[r0:r1, c0:c1])
 
+    def heights(self, cls, gap, win):
+        """2.5D view of a classes() window: one (x, y, z, class) per known cell, map frame.
+        z = top of the obstacle (BLOCK), the overhead gap (CREEP), the floor (FREE)."""
+        r0, r1, c0, c1 = win
+        rr, cc = np.nonzero(cls != UNKNOWN)
+        if len(rr) == 0:
+            return np.zeros((0, 4), np.float32)
+        x = self.x0 + (cc + c0 + 0.5) * self.res
+        y = self.y0 + (rr + r0 + 0.5) * self.res
+        fl = self.floor_at(x, y)
+        k = cls[rr, cc]
+        z = fl.copy()
+        cr = k == CREEP
+        z[cr] = fl[cr] + gap[rr[cr], cc[cr]]
+        bl = np.flatnonzero(k == BLOCK)
+        if len(bl):
+            occ = self._occupied(r0, r1, c0, c1)[rr[bl], cc[bl]]               # [m, nb]
+            zb = (np.arange(self.nb) + 1) * self.bin_h - self.lo               # bin top above the floor
+            top = np.where(occ.any(1), zb[self.nb - 1 - np.argmax(occ[:, ::-1], 1)], self.step_max)
+            z[bl] = fl[bl] + np.minimum(top, self.top)
+        return np.stack([x, y, z, k], 1).astype(np.float32)
+
     def window(self, margin=10):
         if self.bb is None:
             return None

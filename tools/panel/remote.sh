@@ -143,7 +143,7 @@ start)
     # ★ light 를 부르지 않는다 (위 원칙). 이 셸이 nice 상태면 띄우지 않는다
     if [ "$(nice)" != 0 ]; then echo "✗ 명령 연결이 nice $(nice) 상태입니다 — 띄우지 않습니다. 제어판을 다시 여세요"; exit 1; fi
     job="${2:-}"; PROCS="$(procs)"
-    [ -n "$(pat_of "$job")" ] || { echo "✗ start sensors|slam|low|nav|search"; exit 1; }
+    [ -n "$(pat_of "$job")" ] || { echo "✗ start sensors|slam|low|nav|search|terrain"; exit 1; }
     if has "$(pat_of "$job")"; then echo "✗ $job 이(가) 이미 돌고 있습니다 — 먼저 정지하세요"; exit 1; fi
     case "$job" in
     sensors)
@@ -176,6 +176,9 @@ start)
         pl="--planner"
         case "${6:-plan}" in plan) ;; direct) pl="" ;; *) echo "✗ plan|direct: ${6:-}"; exit 1 ;; esac
         run_in_tmux nav "source env.sh; cd deploy; export OPENBLAS_NUM_THREADS=1; nice -n 5 python3 run_hipan_nav.py $g --v_des $v $pl --live" ;;
+    terrain)
+        has fastlio_mapping || { echo "✗ SLAM(FAST-LIO)이 먼저 돌아야 합니다"; exit 1; }
+        run_in_tmux terrain "source env.sh; cd deploy; nice -n 5 python3 terrain_node.py" ;;
     search)
         md="${3:-shadow}"; [[ "$md" =~ ^(shadow|live)$ ]] || { echo "✗ shadow|live: $md"; exit 1; }
         has fastlio_mapping || echo "⚠ SLAM(FAST-LIO)이 안 돌고 있습니다 — 수색은 지도가 생길 때까지 기다립니다"
