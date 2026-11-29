@@ -53,7 +53,9 @@ echo "[laptop] NX 브리지: $(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" 
 VIEW="${2:-}"
 if [ -z "$VIEW" ]; then
     st="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" "$NX_ROOT/tools/panel/remote.sh status" 2>/dev/null)"
-    case "$st" in *fastlio=1*) VIEW=slam ;; *) VIEW=sensors ;; esac
+    # SLAM 이 켜져 있으면 FAST-LIO 가 아직 뜨는 중이어도 지도 화면 (2026-11-29: SLAM 시작 직후 열면 센서 화면이 떠
+    # '2D Goal Pose' 도구가 없었다 — 센서 화면은 hesai_lidar 기준이라 목표 찍기를 일부러 뺐다)
+    case "$st" in *fastlio=1*|*slam=1*) VIEW=slam ;; *) VIEW=sensors ;; esac
 fi
 if [ "$VIEW" = slam ]; then RVIZ="$HERE/laptop.rviz"; FF=camera_init; else RVIZ="$HERE/laptop_sensors.rviz"; FF=hesai_lidar; fi
 
@@ -71,5 +73,5 @@ else
     echo "[laptop] 브리지 → SSH 터널 → $HOST  (로그: ${TMPDIR:-/tmp}/rudolph_laptop_bridge.log, rudolph_tunnel.log)"
 fi
 echo "[laptop] RViz ($VIEW 화면, Fixed Frame $FF). '2D Goal Pose' = 항법 목표, 'Publish Point' = 요구조자 발견 위치"
-[ "$VIEW" = slam ] || echo "[laptop]   SLAM 을 나중에 켰으면 RViz 를 닫고 다시 열면 지도 화면으로 바뀝니다 (또는: laptop.sh <NX> slam)"
+[ "$VIEW" = slam ] || echo "[laptop]   ★ 센서 화면에는 '2D Goal Pose' 가 없습니다. SLAM 을 켠 뒤 RViz 를 닫고 다시 열면 지도 화면 (또는: laptop.sh <NX> slam)"
 rviz2 -d "$RVIZ"

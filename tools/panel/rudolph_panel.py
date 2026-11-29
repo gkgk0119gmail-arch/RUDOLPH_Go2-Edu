@@ -207,7 +207,9 @@ class Panel(QMainWindow):
             "Hesai·RealSense 만 끕니다. 머리 카메라(RViz 의 /go2/front/image)는 RViz 브리지가 보내므로 '브리지 끄기'로 꺼집니다")
 
         h = row(1, "slam", "SLAM")
-        btn(h, "시작", lambda: self.cmd(["start", "slam"]), "FAST-LIO2 + Hesai + RealSense (센서 포함)")
+        btn(h, "시작", lambda: self.cmd(["start", "slam"], lambda code, out: code == 0 and self.say(
+            "SLAM 시작 — 노트북 RViz 가 센서 화면(목표 찍기 없음)이었으면 닫고 'RViz (노트북)' 으로 다시 여세요")),
+            "FAST-LIO2 + PGO 루프 클로저 + Hesai + RealSense (센서 포함)")
         btn(h, "정지", lambda: self.cmd(["stop", "slam"]))
         btn(h, "맵 저장", self.save_map, "이름을 묻고 maps/<이름>.pcd 로 저장 (map_accumulator, 없으면 PGO)")
 
