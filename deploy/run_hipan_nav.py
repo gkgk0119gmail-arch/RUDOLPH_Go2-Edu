@@ -31,6 +31,8 @@ ap.add_argument("--goal", type=float, nargs=2, help="goal in the start frame (x 
 ap.add_argument("--live", action="store_true")
 ap.add_argument("--v_des", type=float, default=0.5, help="desired speed input (sim: 0.3-0.8 per episode)")
 ap.add_argument("--real_pitch", type=float, default=11.6, help="measured D435i pitch down (deg)")
+ap.add_argument("--fill_left", type=int, default=12,
+                help="fill the D435i left-edge no-depth band over this many student columns (0 = off; it caused a left drift)")
 ap.add_argument("--depth_topic", default="/camera/depth/image_rect_raw")
 # global path (deploy/clearance_map.py): FAST-LIO cloud -> cleaned 2.5D clearance map -> Dijkstra -> carrot waypoint.
 # The student then gets a goal 2 m ahead on the path (as the teacher's PGCL sub-goals), not the far final goal.
@@ -148,7 +150,7 @@ if S["K"] is None or S["odom"] is None or S["dbg"] is None:
     raise SystemExit("missing input: camera_info %s odometry %s /hipan/debug %s" % (
         S["K"] is not None, S["odom"] is not None, S["dbg"] is not None))
 K, w, h = S["K"]
-conv = DepthConverter(K, w, h, real_pitch_deg=args.real_pitch)
+conv = DepthConverter(K, w, h, real_pitch_deg=args.real_pitch, fill_left=args.fill_left)
 if args.goal:
     px, py, yaw = S["odom"]
     gx, gy = args.goal

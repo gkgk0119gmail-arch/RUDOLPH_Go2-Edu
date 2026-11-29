@@ -91,7 +91,7 @@ class DepthConverter:
     block (4 x 4 samples); a block with no valid pixel = DEPTH_MAX (the sim maps no-hit rays to DEPTH_MAX)."""
 
     def __init__(self, K, width, height, hw=(64, 112), fov_deg=(87.0, 58.0), sim_pitch_deg=13.0,
-                 real_pitch_deg=11.6, depth_max=4.0, samples=4):
+                 real_pitch_deg=11.6, depth_max=4.0, samples=4, fill_left=12):
         fx, cx, fy, cy = K[0], K[2], K[4], K[5]
         Ho, Wo = hw
         tx, ty = np.tan(np.radians(fov_deg[0] / 2)), np.tan(np.radians(fov_deg[1] / 2))
@@ -104,6 +104,7 @@ class DepthConverter:
         rows = np.clip(np.round(cy + dy + vc * ty * fy), 0, height - 1).astype(int).reshape(Ho, samples)
         self.rows, self.cols = rows, cols
         self.hw, self.s, self.dmax = hw, samples, depth_max
+        self.fill_left = int(fill_left)    # output columns at the left edge whose empty blocks are filled (0 = off)
         self.pad_rows = int(((cy + dy + ty * fy) - (height - 1)).clip(min=0))
 
     def __call__(self, depth_mm):
@@ -118,6 +119,13 @@ class DepthConverter:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
                 m = np.nanmedian(blk, axis=2)
+        if self.fill_left:
+            # D435i stereo shadow: the left edge has no depth (left imager is the reference). As DEPTH_MAX it reads as
+            # open space on the left -> the student side-steps and turns left (11-26 logs, replayed: vy +0.12 -> -0.04,
+            # wz +0.45 -> +0.02 with this fill). Only blocks with no valid pixel at all are filled, from the right.
+            for c in range(self.fill_left - 1, -1, -1):
+                hole = np.isnan(m[:, c])
+                m[hole, c] = m[hole, c + 1]
         m = np.nan_to_num(m, nan=self.dmax)
         return (np.clip(m, 0, self.dmax) / self.dmax).astype(np.float32)
 
