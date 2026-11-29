@@ -72,7 +72,8 @@ def on_odom(m):
     if PL is not None:
         # floor under the robot = body z - the low policy's own base-height estimate (debug est[3])
         h = float(S["dbg"][9]) if S["dbg"] is not None and S["dbg"][9] > 0.05 else None
-        PL.set_pose(p.x, p.y, p.z, yaw, None if h is None else p.z - h)
+        # FAST-LIO body = trunk IMU, 0.042 m above base_link: floor = z - 0.042 - h
+        PL.set_pose(p.x, p.y, p.z, yaw, None if h is None else p.z - 0.042 - h)
 
 
 def on_cloud(m):

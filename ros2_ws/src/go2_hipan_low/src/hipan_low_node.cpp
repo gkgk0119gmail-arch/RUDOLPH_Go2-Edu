@@ -15,6 +15,10 @@
 //               non-finite action
 // command:      cmd_source:=remote (sticks: ly vx, lx vy, rx wz; up/down height +-2 cm, left/right roll +-0.05)
 //               cmd_source:=topic  (/hipan/cmd std_msgs/Float32MultiArray [vx vy wz h roll], 0.5 s timeout -> stand)
+// safety:=off|shadow|on  /hipan/safety from deploy/safety_filter.py: per body-frame direction sector a speed scale
+//               (0 = blocked within 0.1 m) and a body-height cap (passable overhead gaps), plus the cap at the spot.
+//               Applied to the final command (remote AND topic), never to turning; shadow = only reported on
+//               /hipan/safety_applied [mode, age, raw cmd(5), filtered cmd(5), scale, hcap]. Stale (> 0.5 s) = no limit.
 #include <pthread.h>
 #include <sched.h>
 #include <time.h>
@@ -26,6 +30,8 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <vector>
 #include <thread>
 
 #include "go2_hipan_low/hipan_policy.hpp"
@@ -182,6 +188,10 @@ class HipanLowNode : public rclcpp::Node {
     consistent_ = declare_parameter<bool>("shadow_consistent", false);
     rt_prio_ = declare_parameter<int>("rt_priority", 80);
     vmax_ = declare_parameter<std::vector<double>>("cmd_max", {0.8, 0.4, 1.0});
+    {
+      std::string sm = declare_parameter<std::string>("safety", "off");
+      safety_mode_ = sm == "on" ? 2 : sm == "shadow" ? 1 : 0;
+    }
     std::string log_dir = declare_parameter<std::string>("log_dir", "/tmp");
 
     pol_ = std::make_unique<hipan::Policy>(weights_);
@@ -208,6 +218,14 @@ class HipanLowNode : public rclcpp::Node {
           for (int i = 0; i < 5; ++i) topic_cmd_[i] = m->data[i];
           topic_cmd_time_ = now_s();
         });
+    safety_sub_ = create_subscription<std_msgs::msg::Float32MultiArray>(
+        "/hipan/safety", 10, [this](std_msgs::msg::Float32MultiArray::SharedPtr m) {
+          if (m->data.size() < 3 || (m->data.size() - 1) % 2) return;
+          std::lock_guard<std::mutex> lk(mu_);
+          safety_.assign(m->data.begin(), m->data.end());
+          safety_time_ = now_s();
+        });
+    safety_pub_ = create_publisher<std_msgs::msg::Float32MultiArray>("/hipan/safety_applied", 10);
     if (live_) pub_ = create_publisher<unitree_go::msg::LowCmd>("/lowcmd", 10);
     // 50 Hz debug: [state, cmd(5), est(5: vx vy vz h roll), roll, pitch, yaw, contact(4), obs(62)]
     dbg_pub_ = create_publisher<std_msgs::msg::Float32MultiArray>("/hipan/debug", 10);
@@ -260,6 +278,42 @@ class HipanLowNode : public rclcpp::Node {
     }
   }
 
+  // safety sectors: msg = [scale(S), hcap(S), hcap_here], sector i = body-frame direction 2 pi i / S (0 = forward)
+  void apply_safety(const std::vector<float>& m, double age) {
+    std::array<float, 5> f = cmd_;
+    float scale = 1.f, hcap = 9.f;
+    const bool fresh = age < 0.5 && !m.empty();
+    if (fresh) {
+      const int S = (int)(m.size() - 1) / 2;
+      const float sp = std::hypot(cmd_[0], cmd_[1]);
+      if (sp > 0.05f) {
+        float a = std::atan2(cmd_[1], cmd_[0]);
+        if (a < 0) a += 2.f * (float)M_PI;
+        const float u = a / (2.f * (float)M_PI) * S;
+        const int i0 = (int)std::floor(u) % S, i1 = (i0 + 1) % S;
+        scale = std::min(m[i0], m[i1]);       // the stricter neighbour
+        hcap = std::min(m[S + i0], m[S + i1]);
+      } else {
+        hcap = m[2 * S];
+      }
+      f[0] *= scale;
+      f[1] *= scale;
+      f[3] = std::max(0.12f, std::min(f[3], hcap));
+    } else if (safety_mode_ == 2) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "safety on but /hipan/safety stale (%.1f s): no limit", age);
+    }
+    const bool acts = fresh && (scale < 0.999f || f[3] < cmd_[3] - 1e-4f);
+    if (acts) ++safety_acts_;
+    if (safety_mode_ == 2) cmd_eff_ = f;
+    std_msgs::msg::Float32MultiArray o;
+    o.data = {(float)safety_mode_, (float)std::min(age, 99.0)};
+    for (int i = 0; i < 5; ++i) o.data.push_back(cmd_[i]);
+    for (int i = 0; i < 5; ++i) o.data.push_back(f[i]);
+    o.data.push_back(scale);
+    o.data.push_back(std::min(hcap, 9.f));
+    safety_pub_->publish(o);
+  }
+
   void damp(const char* why) {
     if (state_ != DAMP) RCLCPP_ERROR(get_logger(), "DAMP: %s", why);
     state_ = DAMP;
@@ -270,6 +324,8 @@ class HipanLowNode : public rclcpp::Node {
     double age;
     std::array<float, 5> tcmd;
     double tcmd_age;
+    std::vector<float> saf;
+    double saf_age;
     {
       std::lock_guard<std::mutex> lk(mu_);
       if (!have_ls_) return;
@@ -277,6 +333,8 @@ class HipanLowNode : public rclcpp::Node {
       age = now_s() - ls_time_;
       tcmd = topic_cmd_;
       tcmd_age = now_s() - topic_cmd_time_;
+      saf = safety_;
+      saf_age = now_s() - safety_time_;
     }
     // ---- sensors in policy order
     float q[12], dq[12], tau[12], raw[4], contact[4], roll, pitch, gyro[3];
@@ -320,6 +378,8 @@ class HipanLowNode : public rclcpp::Node {
     cmd_[2] = std::max(-1.2f, std::min(1.2f, cmd_[2]));
     cmd_[3] = std::max(0.12f, std::min(0.36f, cmd_[3]));
     cmd_[4] = std::max(-0.5f, std::min(0.5f, cmd_[4]));
+    cmd_eff_ = cmd_;  // cmd_ keeps the pilot's state (remote height steps); the policy sees cmd_eff_
+    if (safety_mode_ > 0) apply_safety(saf, saf_age);
 
     // ---- state machine + safety
     bool estop = rc.key(5) && rc.key(9);                          // L2 + B (emergency)
@@ -428,7 +488,7 @@ class HipanLowNode : public rclcpp::Node {
       obs[k++] = pitch;
       for (int i = 0; i < 3; ++i) obs[k++] = gyro[i] * 0.25f;
       for (int i = 0; i < 12; ++i) obs[k++] = last_action_[i];
-      for (int i = 0; i < 5; ++i) obs[k++] = cmd_[i];
+      for (int i = 0; i < 5; ++i) obs[k++] = cmd_eff_[i];
       pol_->step(obs, action, est);
       if (!action.allFinite()) damp("non-finite action");
       for (int i = 0; i < 12; ++i) {
@@ -585,7 +645,13 @@ class HipanLowNode : public rclcpp::Node {
   std::array<float, 5> topic_cmd_{};
   // control
   std::unique_ptr<hipan::Policy> pol_;
-  std::array<float, 5> cmd_{};
+  std::array<float, 5> cmd_{}, cmd_eff_{};
+  int safety_mode_ = 0;
+  long safety_acts_ = 0;
+  std::vector<float> safety_;
+  double safety_time_ = -1e9;
+  rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr safety_sub_;
+  rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr safety_pub_;
   std::array<float, 12> last_action_{}, ramp_from_{}, ramp_to_{};
   double ramp_dur_ = 1.0;
   State after_ramp_ = HOLD;

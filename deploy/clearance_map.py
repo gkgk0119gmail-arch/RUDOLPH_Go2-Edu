@@ -25,7 +25,7 @@ GAP_STAND, GAP_CROUCH = 0.51, 0.31
 
 class ClearanceGrid:
     def __init__(self, size_m=40.0, res=0.1, center_xy=(0.0, 0.0), floor_z=None, body_h=0.30, step_max=0.14,
-                 top=1.0, bin_h=0.05, min_scans=3, min_blob=3, max_range=10.0):
+                 top=1.0, bin_h=0.05, min_scans=3, min_blob=3, max_range=10.0, use_trail=True):
         self.res, self.n = res, int(round(size_m / res))
         self.x0, self.y0 = center_xy[0] - size_m / 2, center_xy[1] - size_m / 2
         self.floor_z, self.body_h, self.step_max, self.top, self.bin_h = floor_z, body_h, step_max, top, bin_h
@@ -34,6 +34,7 @@ class ClearanceGrid:
         self.hits = np.zeros((self.n, self.n, self.nb), np.uint16)  # number of scans that hit each bin
         self.trail = np.zeros((self.n, self.n), bool)
         self.min_scans, self.min_blob, self.max_range = min_scans, min_blob, max_range
+        self.use_trail = use_trail  # False (safety filter): a person may stand on the robot's old path
         # local floor: LIO z drifts (a saved 11-25 map: 0.5 m over the run) and the XT16 sees no floor within ~2 m,
         # so the floor comes from the robot itself (pose z - body height, or the feet by FK) on a 0.5 m grid,
         # nearest trajectory sample everywhere else
@@ -100,15 +101,26 @@ class ClearanceGrid:
             return
         key = np.unique(key)
         flat[key] = np.minimum(flat[key].astype(np.int64) + weight, 65000).astype(np.uint16)
+        return key
+
+    def remove_scan(self, key, weight=1):
+        """Undo add_scan (its returned keys): short-memory grids (safety_filter.py) forget scans after a few seconds."""
+        flat = self.hits.reshape(-1)
+        flat[key] = np.maximum(flat[key].astype(np.int64) - weight, 0).astype(np.uint16)
 
     # --------------------------------------------------------------------------------------------------- output
+    def _occupied(self, r0, r1, c0, c1):
+        """(cell, height bin) occupied: hit by >= min_scans different scans (terrain.TerrainMap adds free-space
+        evidence on top)."""
+        return self.hits[r0:r1, c0:c1] >= self.min_scans
+
     def classes(self, win=None):
         """Cell class + overhead gap (m, inf = none below `top`) for the window (r0, r1, c0, c1), default: all."""
         from scipy import ndimage
 
         r0, r1, c0, c1 = win if win is not None else (0, self.n, 0, self.n)
         n0, n1 = r1 - r0, c1 - c0
-        occ = self.hits[r0:r1, c0:c1] >= self.min_scans
+        occ = self._occupied(r0, r1, c0, c1)
         z0 = (np.arange(self.nb) + 0.5) * self.bin_h - self.lo  # bin centre above the trajectory floor
         # refine the floor per 1 m block from the points themselves: the lowest occupied bin within +-0.35 m of the
         # trajectory floor in each cell, block median (cells without floor points take their block's value)
@@ -141,7 +153,7 @@ class ClearanceGrid:
         cls[floor_b | ground | np.isfinite(gap)] = FREE
         cls[np.isfinite(gap) & (gap < GAP_STAND)] = CREEP
         cls[ground | (gap < GAP_CROUCH)] = BLOCK
-        tr = self.trail[r0:r1, c0:c1]
+        tr = self.trail[r0:r1, c0:c1] if self.use_trail else np.zeros((n0, n1), bool)
         cls[tr] = np.where(np.isfinite(gap[tr]) & (gap[tr] < GAP_STAND), CREEP, FREE)
         return cls, gap
 
