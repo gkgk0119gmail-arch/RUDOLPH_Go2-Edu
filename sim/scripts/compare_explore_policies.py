@@ -48,11 +48,10 @@ class Policy(Search):
         return super().choose(d)
 
     def choose_tour(self, d):
-        tg, owner, open_ = self.candidates(d)
-        if not tg:
+        if Search.choose(self, d) is None:          # fills last_scores = (targets, S, E, C) like the robot's LiveSearch
             return None
-        sel = (owner >= 0) & open_
-        G = np.bincount(owner[sel], minlength=len(tg)).astype(float)
+        tg, _S, G, _C = self.last_scores             # weight = expected finds E (clue mass + share of the open space)
+        tg, G = list(tg), np.asarray(G, float)
         # clusters: candidates within 2 m and similar travel time merge (FUEL-style bounded clusters)
         order = np.argsort([d[p] for p in tg])
         cl = []
@@ -170,30 +169,38 @@ POLICIES = {
 }
 
 
+CLUES = dict(none=None, spoken=dict(n_clues=3, quality="spoken"), wrong=dict(n_clues=3, quality="spoken", p_wrong=0.33))
+
+
 def job(args):
-    seed, name = args
-    b = make_building(seed)
+    seed, name, cond = args
+    b = make_building(seed, **(CLUES[cond] or {}))
     p = dict(POLICIES[name])
     mode, rm, kappa = p.pop("mode"), p.pop("replan_m"), p.pop("kappa", 1.0)
-    s = Policy(b, mode, rm, beta=0.0, seed=seed, kappa=kappa, early_exit=True, **p)
+    beta = 0.0 if CLUES[cond] is None else 0.75          # trust in the clues (the robot does not know which are wrong)
+    s = Policy(b, mode, rm, beta=beta, seed=seed, kappa=kappa, early_exit=True, **p)
     r = s.run()
     curve_t = lambda T: sum(1 for x in s.found if x is not None and x <= T)  # noqa: E731
-    return name, seed, dict(found300=curve_t(300), found600=curve_t(600), n=len(b.victims), t_all=r["t_all"],
-                            path=r["path"], cov=r["coverage"], turn=r["n_turnback"], gpm=r["goals_per_min"])
+    return (name, cond), seed, dict(found300=curve_t(300), found600=curve_t(600), n=len(b.victims), t_all=r["t_all"],
+                                    t_clued=r["t_clued"], path=r["path"], cov=r["coverage"], turn=r["n_turnback"],
+                                    gpm=r["goals_per_min"])
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, default=12)
     ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--cond", nargs="+", default=["none"], choices=list(CLUES))
+    ap.add_argument("--policies", nargs="+", default=list(POLICIES))
     a = ap.parse_args()
-    jobs = [(s, n) for s in range(a.seeds) for n in POLICIES]
+    jobs = [(s_, n, c) for c in a.cond for s_ in range(a.seeds) for n in a.policies]
     with Pool(a.jobs) as pool:
         res = pool.map(job, jobs)
-    print("LIMIT_S %d s, %d buildings, 6 people each, no clues" % (LIMIT_S, a.seeds))
-    print("%-13s %9s %9s %9s %8s %6s %9s %8s" % ("policy", "found300", "found600", "t_all s", "path m", "cov", "turnback", "goals/m"))
-    for n in POLICIES:
-        R = [r for (m, _, r) in res if m == n]
-        f = lambda k: np.mean([r[k] for r in R])  # noqa: E731
-        print("%-13s %8.2f%% %8.2f%% %9.0f %8.0f %6.2f %9.1f %8.1f" % (
-            n, 100 * f("found300") / 6, 100 * f("found600") / 6, f("t_all"), f("path"), f("cov"), f("turn"), f("gpm")))
+    print("LIMIT_S %d s, %d buildings, 6 people each (clue conditions: none / spoken 3 clues / 1 in 3 wrong)" % (LIMIT_S, a.seeds))
+    print("%-26s %-7s %8s %8s %8s %8s %7s %8s %7s" % ("policy", "clues", "found300", "found600", "t_clued", "t_all", "path", "turnback", "goals/m"))
+    for c in a.cond:
+        for n in a.policies:
+            R = [r for (k, _, r) in res if k == (n, c)]
+            f = lambda k: np.mean([r[k] for r in R])  # noqa: E731
+            print("%-26s %-7s %7.1f%% %7.1f%% %8.0f %8.0f %7.0f %8.1f %7.1f" % (
+                n, c, 100 * f("found300") / 6, 100 * f("found600") / 6, f("t_clued"), f("t_all"), f("path"), f("turn"), f("gpm")))
