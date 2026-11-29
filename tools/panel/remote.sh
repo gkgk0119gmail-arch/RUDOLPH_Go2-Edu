@@ -19,7 +19,7 @@
 #     logs                   작업 로그들 tail -F (연결 하나로 계속)
 #     start sensors          Hesai + RealSense (848x480 항법 시야)
 #     start slam             FAST-LIO2 + Hesai + RealSense 848x480 (센서 포함, rviz 없음)
-#     start low <old|v3c|v3|..> <remote|topic>   HiPAN 하위 보행 LIVE (스포츠 모드 해제·로봇 누운 상태)
+#     start low <v6c|v3c|old|..> <remote|topic>   HiPAN 하위 보행 LIVE (스포츠 모드 해제·로봇 누운 상태)
 #     start nav [x y] [v]    HiPAN 항법 LIVE. x y 없으면 /goal_pose(수색·rviz)가 목표
 #     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감)
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
@@ -133,7 +133,7 @@ start)
         has start_sensors.sh && { echo "✗ '센서만' 이 돌고 있습니다 — 먼저 정지하세요 (SLAM 이 센서를 같이 띄웁니다)"; exit 1; }
         run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=false" ;;
     low)
-        m="${3:-old}"; s="${4:-remote}"
+        m="${3:-v6c}"; s="${4:-remote}"
         [[ "$m" =~ ^[A-Za-z0-9_]+$ ]] || { echo "✗ 모델 이름: $m"; exit 1; }
         [[ "$s" =~ ^(remote|topic)$ ]] || { echo "✗ 명령 출처: $s (remote|topic)"; exit 1; }
         # start_hipan_live.sh 와 같은 표

@@ -218,8 +218,8 @@ class Panel(QMainWindow):
         h = row(3, "low", "하위 보행")
         self.low_model = QComboBox()
         self.low_model.setEditable(True)
-        self.low_model.addItems(["v3c", "old", "v3", "v4c"])
-        self.low_model.setToolTip("deploy/weights/hipan_low_student_<이름>.bin (old = 11-26 기존)")
+        self.low_model.addItems(["v6c", "v3c", "old"])  # v6c (11-29): tall turns fixed; NX has these .bin
+        self.low_model.setToolTip("deploy/weights/hipan_low_student_<이름>.bin — v6c: 높은 자세 회전 보강(권장), v3c: 11-27, old: 11-26")
         self.low_src = QComboBox()
         self.low_src.addItem("리모컨", "remote")
         self.low_src.addItem("항법 명령", "topic")
