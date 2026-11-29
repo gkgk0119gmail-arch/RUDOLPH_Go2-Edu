@@ -78,7 +78,7 @@ Unitree Go2 EDU Plus에 **Hesai PandarXT-16**(3D LiDAR)과 **Intel RealSense D43
 | 논문 정독 | 🔄 진행 중 | [docs/papers](docs/papers/README.md), HiPAN 완료 |
 | HiPAN식 상위 항법 teacher (특권 지도 + PGCL) | ✅ v1·v2 완료 | 처음 보는 지도 도착 82–83 %, v2는 트인 곳에서 다시 일어섬 ([설계·결과](docs/hipan_nav_design.md)) |
 | HiPAN식 상위 항법 student (depth + GRU) | ✅ v2 완료 | **지도 없이 depth만으로 도착 83 %** (teacher 83 %), 트인 곳에서 숙이는 비율 9 % |
-| 하위 보행 v3→v6 (실로봇 문제 보강) | ✅ **v6c 실로봇 후보** | v3c(현재 로봇): 발 접촉 고장 노이즈로 학습, 미끄러짐 절반. v4: 낮은 자세 공중 시간 보상 끔. v5/v6: 발이 0.4 s 넘게 붙어 있으면 벌점(높은 자세 3배) → 0.36 m 제자리 회전 안쪽 앞다리 늦게 드는 비율 v3c 0.42/0.29 → **v6c 0.16/0.12**, 전진 추종 0.80→0.89. 험지 넘어짐 7.6 % (v3c 7.0 %). 걸음 평가 `sim/scripts/eval_gait_hipan_low.py` |
+| 하위 보행 v3→v6 (실로봇 문제 보강) | ✅ **v6c 실로봇 후보** (NX C++ 셀프테스트 오차 9.5e-7, 0.52 ms/스텝) | v3c(현재 로봇): 발 접촉 고장 노이즈로 학습, 미끄러짐 절반. v4: 낮은 자세 공중 시간 보상 끔. v5/v6: 발이 0.4 s 넘게 붙어 있으면 벌점(높은 자세 3배) → 0.36 m 제자리 회전 안쪽 앞다리 늦게 드는 비율 v3c 0.42/0.29 → **v6c 0.16/0.12**, 전진 추종 0.80→0.89. 험지 넘어짐 7.6 % (v3c 7.0 %). 걸음 평가 `sim/scripts/eval_gait_hipan_low.py` |
 | 낮은 자세 험지 student 격차 | 🔍 분석 | 0.12 m 험지 student 넘어짐 17–20 % vs teacher 5–7 %. 낮은 자세 손실 가중치 3배(`--low_weight`)는 효과 없음 → 몸 감각만으로 지형을 모르는 한계로 판단 |
 | 전역 경로 + 2 m 앞 경유점 (실로봇 계획기의 sim 검증) | ✅ | 최종 목표만 82.3 % → 2 m 경유점 85.2 %, 10 m 넘는 경로 75→80 %, 시간 초과 7.9→5.8 %. 항법 v2를 하위 v3c/v6c 위에서 돌려도 83–86 % (재학습 불필요) |
 | 목표점 선택 (3D 지도 커버리지 + 텍스트, 가중치 학습) | 🔄 실로봇 노드 1차 | 2D 시뮬레이션: 지목된 사람 발견 −61 %, 제보자별 신뢰도 갱신. 실로봇: 텍스트 단서 → 5090 파서 → NX 수색 노드 → `/goal_pose`, 녹화 재생으로 확인 ([사용법·결과](docs/rudolph_search.md)) |
@@ -97,7 +97,7 @@ Unitree Go2 EDU Plus에 **Hesai PandarXT-16**(3D LiDAR)과 **Intel RealSense D43
 | 3D LIO 실시간 매핑 (FAST-LIO2) | ✅ 완료 | rviz 실시간 확인, PCD 저장 |
 | 루프 클로저 (전역 지도 보정) | ⏳ 다음 단계 | 출발점 복귀 오차 0.4~0.7 m, z 드리프트 보정 필요 |
 | 2D 점유 격자 지도 생성 | ✅ 대체 | 노이즈 정리한 2.5D 통과 높이 지도(막힘 / 포복 0.31–0.51 m / 빈 곳)로 대체 (`deploy/clearance_map.py`). 저장 지도에서 정리 전 4/11 → 정리 후 11/11 지점에 경로 |
-| 전역 경로 계획 → depth 항법 (`run_hipan_nav.py --planner`) | 🔄 NX 시험 전 | 1 Hz Dijkstra(포복·미지·장애물 근접 비용), 경로 2 m 앞 점을 항법 목표로. `/hipan/path`, `/hipan/clearance` |
+| 전역 경로 계획 → depth 항법 (`run_hipan_nav.py --planner`) | 🔄 NX 동작 확인, 실주행 전 | NX(py3.8)에서 경로 101 ms. 1 Hz Dijkstra(포복·미지·장애물 근접 비용), 경로 2 m 앞 점을 항법 목표로. `/hipan/path`, `/hipan/clearance` |
 | depth→관절 지연 실측 (`deploy/measure_latency.py`) | ⬜ 다음 실로봇 세션 첫 작업 | |
 | Nav2 자율주행 (`/cmd_vel` → Go2 Sport API) | ⏸ 보류 | 학습한 상위 항법으로 대체 예정 |
 | **학습한 하위 보행 정책 실행 (C++ 50 Hz)** | ✅ 완료 | 시뮬레이션 학습 그대로(zero-shot) 서기·걷기·옆걸음·회전 성공. [시험 기록](docs/real_test_20261126.md) |
