@@ -1,0 +1,18 @@
+# 사람 검출 기준 성능 촬영 목록 (한 줄에 이름 하나). 로봇은 서 있는 자세로 고정, 클립 내내 같은 상황 유지.
+stand_3m_none
+stand_8m_none
+lie_3m_none
+lie_8m_none
+prone_3m_none
+prone_8m_none
+slump_3m_none
+slump_8m_none
+lie_3m_part
+lie_3m_heavy
+prone_3m_part
+prone_3m_heavy
+empty_lab
+empty_corridor
+empty_lobby
+empty_clutter
+empty_office
