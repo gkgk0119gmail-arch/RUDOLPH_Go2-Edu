@@ -15,7 +15,7 @@ to the body; 5 s at 0.5 m/s still remembers them from 2.5 m away. No "trajectory
 on the old path). Floor = body z - 0.042 (IMU above base) - the low policy's own height estimate (/hipan/debug est[3]; 0.30 in HOLD).
 Map tilt: FAST-LIO's world frame is the IMU attitude at SLAM start (started lying: 2026-11-29 the map was ~4 deg off
 gravity, the floor 0.2 m off at 3 m and every sector "blocked"). Points and poses are levelled with C = R_true R_lio^T,
-R_true = the robot IMU's roll / pitch (gravity) with LIO's yaw, averaged over time.
+R_true = the robot IMU's roll / pitch (gravity) with LIO's yaw, averaged while standing (HOLD) only.
 
 Output /hipan/safety (Float32MultiArray) = [scale(16), hcap(16), hcap_here]: sector i = body-frame direction
 2 pi i / 16 (0 = forward, counter-clockwise). The C++ node applies it with -p safety:=shadow|on.
@@ -221,7 +221,9 @@ def main():
             return
         state = int(d[0])
         st["h"] = float(d[9]) if d[9] > 0.05 else (H_HOLD if state == 2 else None)
-        st["rp"] = (float(d[11]), float(d[12])) if state in (2, 3) else None   # IMU roll / pitch (gravity)
+        # IMU roll / pitch (gravity) only while standing still (HOLD): walking, the 50 Hz IMU and the 10 Hz LIO pose
+        # are out of phase and the estimate ran off to 4-5 deg on a level map (2026-11-29 second drive)
+        st["rp"] = (float(d[11]), float(d[12])) if state == 2 else None
 
     def on_odom(m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
@@ -229,7 +231,7 @@ def main():
         if st["rp"] is not None:  # map tilt: LIO attitude vs the robot's gravity-referenced IMU roll / pitch
             yaw_l = math.atan2(R[1, 0], R[0, 0])
             C = rpy_mat(st["rp"][0], st["rp"][1], yaw_l) @ R.T
-            k = min(st["nC"], 50)
+            k = min(st["nC"], 200)
             st["C"] = orthonormal((k * st["C"] + C) / (k + 1))   # running mean: the tilt is fixed at SLAM start
             st["nC"] += 1
         C = st["C"]
