@@ -52,6 +52,12 @@ ap.add_argument("--size", type=float, default=120.0, help="map square [m] around
 ap.add_argument("--n_unclued", type=int, default=1, help="people expected besides the ones clues mention")
 ap.add_argument("--arrive", type=float, default=0.5, help="goal reached within this distance [m]")
 ap.add_argument("--replan", type=float, default=10.0, help="replan at least this often [s]")
+# goal churn (11-29 corridor run: 329 goals in 279 s, 207 because the frontier goal came into the camera view at once;
+# every new goal resets the nav student's memory): hold a goal a few s, don't re-send a nearby one, and only call the
+# search done when nothing is reachable for a while
+ap.add_argument("--hold", type=float, default=3.0, help="keep a goal at least this long unless reached / stale [s]")
+ap.add_argument("--same", type=float, default=1.5, help="a new goal this close to the current one is not re-sent [m]")
+ap.add_argument("--done_after", type=float, default=5.0, help="'search done' only after no goal for this long [s]")
 ap.add_argument("--map", choices=("pgo", "scan"), default="pgo",
                 help="pgo: grid from the loop-closed /pgo/map (scans only until it arrives); scan: /cloud_registered only")
 ap.add_argument("--odom_frame", default="camera_init", help="FAST-LIO odometry frame (= the nav's goal frame)")
@@ -390,13 +396,24 @@ def cycle():
         gone = goal is not None and s.searched[g.cell(*goal)]          # the goal cell has been looked at already
         if not (S["dirty"] or goal is None or reached or stale or gone):
             return
+        young = goal is not None and time.time() - S["goal_t"] < args.hold
+        if young and not (reached or stale):                           # looked / map event: let the robot get going
+            return
         tgt, _ = s.next_goal()
         S["dirty"] = False
         if tgt is None:
+            S.setdefault("none_t", time.time())
+            if goal is not None and not reached and time.time() - S["none_t"] < args.done_after:
+                return                                                  # a passing planning failure: keep walking
             if goal is not None:
                 status("nothing reachable left unsearched: search done (%d/%d found)" % (
                     sum(f is not None for f in s.found), len(s.found)))
             S["goal"] = None
+            return
+        S.pop("none_t", None)
+        nx, ny = g.world(*tgt)
+        if goal is not None and not reached and math.hypot(nx - goal[0], ny - goal[1]) < args.same:
+            S["goal_t"] = time.time()                                   # same place: don't re-send (nav keeps its memory)
             return
         S["goal"], S["goal_t"] = publish_goal(tgt), time.time()
         S["goals"].append(S["goal"])
