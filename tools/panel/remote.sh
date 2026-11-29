@@ -25,6 +25,7 @@
 #     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감). 단서 해석기(rd_parser)가 없으면 먼저 띄움
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
 #     savemap [이름]         SLAM 맵 저장 (map_accumulator, 없으면 pgo → maps/<이름>.pcd, 이름 없으면 시각)
+#     explore stop [이름]    탐사 종료: 항법 정지(제자리 서기) → 3D 지도 + 2.5D 지형 + 수색 상태 저장 (maps/<이름>*) → 수색 정지
 #     mode check|release|restore   Go2 내장 보행(스포츠 모드) 확인 / 끄기(힘 풀림!) / 다시 켜기
 #     clue <base64>          단서 문장 → /rudolph/clue_text (base64 = 따옴표·한글 안전)
 #     victim                 지금 로봇 위치에서 요구조자 발견 → /rudolph/victim_here
@@ -243,6 +244,27 @@ stop)
         echo "✗ $job 이(가) 15 초 안에 안 내려갔습니다 — 화면 탭을 보세요" ; exit 1 ;;
     *) echo "✗ stop sensors|slam|low|nav|search|terrain"; exit 1 ;;
     esac
+    ;;
+explore)
+    [ "${2:-}" = stop ] || { echo "✗ explore stop [이름]"; exit 1; }
+    name="${3:-explore_$(date +%m%d_%H%M)}"
+    [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "✗ 이름은 영문·숫자·_·- 만: '$name'"; exit 1; }
+    { echo; echo "=== $(date +%H:%M:%S) 탐사 종료·저장 $name ==="; } >> "$JOB_LOG"
+    PROCS="$(procs)"
+    if has "$(pat_of nav)"; then "$0" stop nav | tail -1; fi          # 항법만 내림: 하위 보행은 0.5 s 뒤 제자리 서기
+    "$0" savemap "$name" | tail -1
+    envs
+    if has "$(pat_of terrain)"; then
+        (cd "$ROOT/deploy" && timeout 20 python3 save_terrain.py "$ROOT/maps/$name" 2>&1 | tail -1)
+    else
+        echo "⚠ 지형 노드가 꺼져 있어 2.5D 지형은 저장하지 않았습니다"
+    fi
+    st="$ROOT/deploy/logs/rudolph_state.npz"
+    if [ -f "$st" ] && has "$(pat_of search)"; then
+        cp "$st" "$ROOT/maps/${name}_search.npz" && echo "✓ 수색 상태 저장: maps/${name}_search.npz (이미 본 곳·확률·경로·목표)"
+        "$0" stop search | tail -1
+    fi
+    ls "$ROOT/maps/$name"* 2>/dev/null | sed "s|$ROOT/||" | tee -a "$JOB_LOG"
     ;;
 savemap)
     # savemap [이름]  — 떠 있는 저장 서비스(map_accumulator, 없으면 pgo)를 불러 maps/ 에 저장, 이름을 주면 그 이름으로 바꾼다

@@ -268,6 +268,9 @@ class Panel(QMainWindow):
         h.addWidget(self.search_mode)
         btn(h, "시작", self.search_start)
         btn(h, "정지", lambda: self.cmd(["stop", "search"]))
+        b = btn(h, "탐사 종료·저장", self.explore_stop,
+                "항법 정지(제자리 서기) → 3D 지도 + 2.5D 지형 + 수색 상태를 maps/<이름>* 로 저장 → 수색 정지")
+        b.setStyleSheet("font-weight:bold")
 
         h = QHBoxLayout()
         g.addLayout(h, 6, 0, 1, 4)
@@ -408,6 +411,19 @@ class Panel(QMainWindow):
         self.cmd(["savemap"] + ([name] if name else []),
                  lambda code, out: (QMessageBox.information if code == 0 else QMessageBox.warning)(
                      self, "맵 저장", out.strip() or "✗ 응답 없음 (코드 %d)" % code))
+
+    def explore_stop(self):
+        name, ok = QInputDialog.getText(self, "탐사 종료·저장", "저장 이름 (영문·숫자·_·-):\n→ NX maps/<이름>.pcd, _terrain.npz/.png, _search.npz",
+                                        text="explore_" + time.strftime("%m%d_%H%M"))
+        if not ok:
+            return
+        name = name.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name or ""):
+            QMessageBox.warning(self, "탐사 종료·저장", "이름은 영문·숫자·_·- 만 됩니다: %s" % name)
+            return
+        self.cmd(["explore", "stop", name],
+                 lambda code, out: (QMessageBox.information if code == 0 else QMessageBox.warning)(
+                     self, "탐사 종료·저장", out.strip() or "✗ 응답 없음 (코드 %d)" % code))
 
     def search_start(self):
         md = self.search_mode.currentData()
