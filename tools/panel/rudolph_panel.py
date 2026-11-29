@@ -222,8 +222,10 @@ class Panel(QMainWindow):
         self.low_model.addItems(["v6c", "v3c", "old"])  # v6c (11-29): tall turns fixed; NX has these .bin
         self.low_model.setToolTip("deploy/weights/hipan_low_student_<이름>.bin — v6c: 높은 자세 회전 보강(권장), v3c: 11-27, old: 11-26")
         self.low_src = QComboBox()
-        self.low_src.addItem("리모컨", "remote")
-        self.low_src.addItem("항법 명령", "topic")
+        self.low_src.addItem("리모컨 + 항법", "topic")      # 스틱을 움직이는 동안은 리모컨, 놓으면 항법 명령 (없으면 제자리 서기)
+        self.low_src.addItem("리모컨만", "remote")
+        self.low_src.setToolTip("리모컨 + 항법: 스틱을 움직이면 리모컨이 우선, 놓으면 항법 명령을 따름 (항법이 꺼져 있으면 제자리 서기).\n"
+                                "리모컨으로 매핑하다가 그대로 항법을 켤 수 있습니다. 리모컨만: 항법 명령을 받지 않음")
         h.addWidget(self.low_model)
         h.addWidget(self.low_src)
         btn(h, "시작", self.low_start)
@@ -368,8 +370,9 @@ class Panel(QMainWindow):
     def nav_start(self):
         v = "%.1f" % self.nav_v.value()
         if self.st.get("low_src") and self.st.get("low_src") != "topic":
-            QMessageBox.information(self, "항법", "하위 보행이 '리모컨' 명령으로 돌고 있습니다.\n"
-                                    "항법 명령을 받으려면 하위 보행을 '항법 명령'으로 다시 시작하세요.")
+            QMessageBox.information(self, "항법", "하위 보행이 '리모컨만' 모드로 돌고 있어 항법 명령을 받지 않습니다.\n"
+                                    "'앉히고 종료' 후 '리모컨 + 항법' 으로 다시 시작하세요.\n"
+                                    "(리모컨 + 항법 모드에서도 스틱을 움직이면 리모컨이 우선합니다 — 매핑은 그대로 리모컨으로)")
             return
         if self.nav_follow.isChecked():
             args = ["start", "nav", "", "", v]
@@ -489,7 +492,7 @@ class Panel(QMainWindow):
                 extra = ""
                 if k == "low" and on:
                     extra = "모델 %s · 명령 %s" % (st.get("low_model") or "?",
-                                                {"remote": "리모컨", "topic": "항법"}.get(st.get("low_src"), "?"))
+                                                {"remote": "리모컨만", "topic": "리모컨 + 항법"}.get(st.get("low_src"), "?"))
                 if k == "slam" and on:
                     extra = "FAST-LIO %s · 라이다 %s" % ("✓" if st.get("fastlio") == "1" else "…",
                                                         "✓" if st.get("hesai") == "1" else "✗ 꺼짐 (지도 안 쌓임)")

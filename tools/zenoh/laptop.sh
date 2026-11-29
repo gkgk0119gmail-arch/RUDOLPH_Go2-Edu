@@ -30,6 +30,21 @@ else
     echo "[laptop] ⚠ rmw_cyclonedds_cpp 가 없어 FastDDS 로 봅니다 — 점군이 자주 빠집니다. 설치: sudo apt install ros-humble-rmw-cyclonedds-cpp"
 fi
 
+# 로봇 모델 메시: URDF 가 package://go2_description/dae/*.dae 를 쓴다. 노트북에는 그 패키지가 없으니
+# 처음 한 번 Unitree 공식 저장소에서 받아 tools/zenoh/ament 에 작은 ament 패키지로 두고 AMENT_PREFIX_PATH 에 얹는다
+AM="$HERE/ament"; GD="$AM/share/go2_description/dae"
+if [ ! -f "$GD/foot.dae" ]; then
+    echo "[laptop] 로봇 모델 메시 받기 (처음 한 번, 약 25 MB)"
+    mkdir -p "$GD"
+    for m in base hip thigh thigh_mirror calf calf_mirror foot; do
+        curl -fsSL -o "$GD/$m.dae.part" "https://raw.githubusercontent.com/unitreerobotics/unitree_ros/master/robots/go2_description/dae/$m.dae" \
+            && mv "$GD/$m.dae.part" "$GD/$m.dae" || echo "[laptop] ⚠ 메시 $m 를 못 받았습니다 — 로봇 모델 일부가 안 보입니다"
+    done
+fi
+mkdir -p "$AM/share/ament_index/resource_index/packages"
+touch "$AM/share/ament_index/resource_index/packages/go2_description"
+export AMENT_PREFIX_PATH="$AM${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
+
 echo "[laptop] NX 브리지: $(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" "$NX_ROOT/tools/panel/remote.sh bridge start" 2>&1 | tail -1)"
 
 # 화면 고르기: 둘째 인자 slam|sensors, 없으면 NX 에 FAST-LIO 가 떠 있는지 보고 정한다.

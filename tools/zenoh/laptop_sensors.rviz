@@ -18,6 +18,21 @@ Visualization Manager:
       Cell Size: 1
       Plane Cell Count: 40
       Color: 80; 80; 90
+    - Class: rviz_default_plugins/RobotModel
+      Name: 로봇 (/robot_description)
+      Enabled: true
+      Alpha: 1
+      Collision Enabled: false
+      Visual Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+      TF Prefix: ""
+      Update Interval: 0
     - Class: rviz_default_plugins/PointCloud2
       Name: Hesai 스캔 (/lidar_points, 1 Hz)
       Enabled: true
