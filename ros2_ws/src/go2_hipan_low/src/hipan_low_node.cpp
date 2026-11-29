@@ -15,6 +15,9 @@
 //               non-finite action
 // command:      cmd_source:=remote (sticks: ly vx, lx vy, rx wz; up/down height +-2 cm, left/right roll +-0.05)
 //               cmd_source:=topic  (/hipan/cmd std_msgs/Float32MultiArray [vx vy wz h roll], 0.5 s timeout -> stand)
+// cmd_slew:=[ax, ay, awz]  max command change per second (m/s^2, m/s^2, rad/s^2) on the final command, remote and
+//               topic alike (0 = off). 2026-11-29: nav at ~0.9 m/s, stick pulled full back -> vx jumped to -0.5 at
+//               once -> fell 1 s later. Height / roll are not limited (the remote steps them already).
 // safety:=off|shadow|on  /hipan/safety from deploy/safety_filter.py: per body-frame direction sector a speed scale
 //               (0 = blocked within 0.1 m) and a body-height cap (passable overhead gaps), plus the cap at the spot.
 //               Applied to the final command (remote AND topic), never to turning; shadow = only reported on
@@ -188,6 +191,8 @@ class HipanLowNode : public rclcpp::Node {
     consistent_ = declare_parameter<bool>("shadow_consistent", false);
     rt_prio_ = declare_parameter<int>("rt_priority", 80);
     vmax_ = declare_parameter<std::vector<double>>("cmd_max", {0.8, 0.4, 1.0});
+    slew_ = declare_parameter<std::vector<double>>("cmd_slew", {0.0, 0.0, 0.0});
+    if (slew_.size() != 3) slew_ = {0.0, 0.0, 0.0};
     {
       std::string sm = declare_parameter<std::string>("safety", "off");
       safety_mode_ = sm == "on" ? 2 : sm == "shadow" ? 1 : 0;
@@ -280,14 +285,15 @@ class HipanLowNode : public rclcpp::Node {
 
   // safety sectors: msg = [scale(S), hcap(S), hcap_here], sector i = body-frame direction 2 pi i / S (0 = forward)
   void apply_safety(const std::vector<float>& m, double age) {
-    std::array<float, 5> f = cmd_;
+    const std::array<float, 5> b = cmd_eff_;  // slew-limited pilot command
+    std::array<float, 5> f = b;
     float scale = 1.f, hcap = 9.f;
     const bool fresh = age < 0.5 && !m.empty();
     if (fresh) {
       const int S = (int)(m.size() - 1) / 2;
-      const float sp = std::hypot(cmd_[0], cmd_[1]);
+      const float sp = std::hypot(b[0], b[1]);
       if (sp > 0.05f) {
-        float a = std::atan2(cmd_[1], cmd_[0]);
+        float a = std::atan2(b[1], b[0]);
         if (a < 0) a += 2.f * (float)M_PI;
         const float u = a / (2.f * (float)M_PI) * S;
         const int i0 = (int)std::floor(u) % S, i1 = (i0 + 1) % S;
@@ -302,12 +308,12 @@ class HipanLowNode : public rclcpp::Node {
     } else if (safety_mode_ == 2) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "safety on but /hipan/safety stale (%.1f s): no limit", age);
     }
-    const bool acts = fresh && (scale < 0.999f || f[3] < cmd_[3] - 1e-4f);
+    const bool acts = fresh && (scale < 0.999f || f[3] < b[3] - 1e-4f);
     if (acts) ++safety_acts_;
     if (safety_mode_ == 2) cmd_eff_ = f;
     std_msgs::msg::Float32MultiArray o;
     o.data = {(float)safety_mode_, (float)std::min(age, 99.0)};
-    for (int i = 0; i < 5; ++i) o.data.push_back(cmd_[i]);
+    for (int i = 0; i < 5; ++i) o.data.push_back(b[i]);
     for (int i = 0; i < 5; ++i) o.data.push_back(f[i]);
     o.data.push_back(scale);
     o.data.push_back(std::min(hcap, 9.f));
@@ -379,7 +385,15 @@ class HipanLowNode : public rclcpp::Node {
     cmd_[3] = std::max(0.12f, std::min(0.36f, cmd_[3]));
     cmd_[4] = std::max(-0.5f, std::min(0.5f, cmd_[4]));
     cmd_eff_ = cmd_;  // cmd_ keeps the pilot's state (remote height steps); the policy sees cmd_eff_
-    if (safety_mode_ > 0) apply_safety(saf, saf_age);
+    if (state_ == POLICY) {
+      for (int i = 0; i < 3; ++i) {
+        if (slew_[i] <= 0) continue;
+        const float d = (float)(slew_[i] * dt);
+        cmd_eff_[i] = std::max(slew_prev_[i] - d, std::min(slew_prev_[i] + d, cmd_eff_[i]));
+      }
+    }
+    for (int i = 0; i < 3; ++i) slew_prev_[i] = state_ == POLICY ? cmd_eff_[i] : 0.f;
+    if (safety_mode_ > 0) apply_safety(saf, saf_age);  // on the slew-limited command
 
     // ---- state machine + safety
     bool estop = rc.key(5) && rc.key(9);                          // L2 + B (emergency)
@@ -646,6 +660,8 @@ class HipanLowNode : public rclcpp::Node {
   // control
   std::unique_ptr<hipan::Policy> pol_;
   std::array<float, 5> cmd_{}, cmd_eff_{};
+  std::vector<double> slew_;
+  std::array<float, 3> slew_prev_{};
   int safety_mode_ = 0;
   long safety_acts_ = 0;
   std::vector<float> safety_;
