@@ -49,12 +49,34 @@ def main():
     bg, fr = ims[0], ims[1:]
     A = masks_for(fr, bg, thresh=26, min_area_frac=0.002, keep=1, feather=2.5)
     alphas = [0.5, 0.95, 0.8]
-    out = bg.astype(np.float32)
+    # path band on the floor, drawn into the background layer so every robot sits on top of it
+    Hh, Ww = bg.shape[:2]
+    foot = [track_point(a, "bottom") for a in A]
+    xy = np.array([p for p in foot if p is not None])
+    xs = np.linspace(0, 1, 60)
+    seg = np.concatenate([np.outer(1 - xs, xy[i]) + np.outer(xs, xy[i + 1]) for i in range(len(xy) - 1)])
+    k = 9
+    seg = np.stack([np.convolve(np.pad(seg[:, j], k // 2, mode="edge"), np.ones(k) / k, mode="valid") for j in (0, 1)], 1)
+    band = bg.copy()
+    thick = int(Ww * 0.028)                            # about a leg's width in this photo
+    cv2.polylines(band, [seg.astype(np.int32).reshape(-1, 1, 2)], False, (200, 120, 40), thick, cv2.LINE_AA)
+    tip, d = seg[-1], seg[-1] - seg[-8]
+    d = d / max(np.linalg.norm(d), 1e-6)
+    nrm = np.array([-d[1], d[0]])
+    tri = np.array([tip + d * thick * 0.9, tip + nrm * thick * 0.75, tip - nrm * thick * 0.75]).astype(np.int32)
+    cv2.fillConvexPoly(band, tri, (200, 120, 40), cv2.LINE_AA)
+    tinted = cv2.addWeighted(band, 0.3, bg, 0.7, 0)
+    hose = cv2.cvtColor(bg, cv2.COLOR_BGR2GRAY) < 80   # dark duct hose in front: keep it unpainted (band passes behind)
+    hose = cv2.morphologyEx(hose.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)).astype(bool)
+    out = np.where(hose[..., None], bg, tinted).astype(np.float32)
     for k in (0, 2, 1):                                # the crouched pose (2) last, on top, so the low posture shows
         a, f, al = A[k], fr[k], alphas[k]
         out = out * (1 - a[..., None] * al) + f.astype(np.float32) * a[..., None] * al
     comp = cv2.cvtColor(out.astype(np.uint8), cv2.COLOR_BGR2RGB)
-    pts = [track_point(a, "centroid") for a in A]
+    boxes = []
+    for a in A:                                        # robot bounding boxes, for the small labels beside them
+        ys_, xs_ = np.nonzero(a > 0.5)
+        boxes.append((xs_.min(), ys_.min(), xs_.max(), ys_.max()))
 
     H, W = comp.shape[:2]
     fig = plt.figure(figsize=(16, 13))
@@ -67,16 +89,9 @@ def main():
     ax.imshow(comp)
     ax.set_xticks([])
     ax.set_yticks([])
-    xy = np.array([p for p in pts if p is not None])
-    ax.plot(xy[:, 0], xy[:, 1], color="white", lw=6, alpha=0.9, zorder=3)
-    ax.plot(xy[:, 0], xy[:, 1], color=COL, lw=3, ls="--", zorder=4)
-    ax.annotate("", xy=xy[-1], xytext=xy[-1] - (xy[-1] - xy[-2]) * 0.15,
-                arrowprops=dict(arrowstyle="-|>", color=COL, lw=3, mutation_scale=24), zorder=5)
-    for i, p in enumerate(pts):
-        if p is not None:
-            ax.text(p[0], max(p[1] - H * 0.17, H * 0.05), "①②③"[i], fontsize=22, weight="bold", color=COL,
-                    ha="center", va="center", zorder=6,
-                    bbox=dict(boxstyle="circle,pad=0.15", fc="white", ec=COL, lw=1.8))
+    for i, (bx0, by0, bx1, by1) in enumerate(boxes):  # small number in free space just above-left of each robot
+        ax.text(bx0 + (bx1 - bx0) * 0.1, by0 - H * 0.035, "①②③"[i], fontsize=11, color="#2c3e50", ha="center",
+                va="center", zorder=6, bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="none", alpha=0.6))
     w = 0.29
     for i, ((_, lab), t) in enumerate(zip(ORDER, HEAD)):
         img = frame_at(t)
