@@ -60,6 +60,10 @@ ap.add_argument("--done_after", type=float, default=5.0, help="'search done' onl
 # patrol fix (11-29: the robot reversed its corridor direction 20 times in 370 s; 67 of 251 goals were behind it):
 # far frontiers cost (C + t0)^kappa, keep the travel direction, and keep a goal unless it is reached / its frontier is
 # gone / timeout / a clue arrives / another candidate is switch x better (clue/live.py GoalPolicy)
+ap.add_argument("--policy", choices=("tour", "greedy"), default="tour",
+                help="tour: first stop of an open tour through frontier clusters (sum E x arrival time + turn cost), "
+                     "re-planned every --decide s; greedy: GoalPolicy (kappa / direction / commitment)")
+ap.add_argument("--turn_s", type=float, default=6.0, help="tour: seconds per radian of turning on the first leg")
 ap.add_argument("--kappa", type=float, default=2.0)
 ap.add_argument("--w_dir", type=float, default=0.6)
 ap.add_argument("--switch", type=float, default=1.5)
@@ -420,10 +424,14 @@ def cycle():
             return
         S["decide_t"] = time.time()
         S["clue_event"] = False
-        tgt, _ = s.next_goal()
+        tour = args.policy == "tour"
+        tgt, _ = s.next_goal(tour=tour, turn_s=args.turn_s)
         S["dirty"] = False
         if tgt is not None:
-            tgt, why = POL.pick(s.ranked, s.pos, travel_dir(), time.time(), reached=reached, event=event)
+            if tour:
+                why = "reached" if reached else "clue" if event else "tour"
+            else:
+                tgt, why = POL.pick(s.ranked, s.pos, travel_dir(), time.time(), reached=reached, event=event)
         if tgt is None:
             S.setdefault("none_t", time.time())
             if goal is not None and not reached and time.time() - S["none_t"] < args.done_after:
