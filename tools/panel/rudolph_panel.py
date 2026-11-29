@@ -236,6 +236,10 @@ class Panel(QMainWindow):
         self.nav_follow = QCheckBox("수색 목표")
         self.nav_follow.setToolTip("켜면 /goal_pose (수색 LIVE·rviz 2D Goal) 를 따라감, 끄면 아래 x y")
         self.nav_follow.setChecked(True)
+        self.nav_plan = QCheckBox("경로 계획")
+        self.nav_plan.setToolTip("켜면 SLAM 지도로 막힘/숙여 통과/통과를 나눠 경로를 짜고, 2 m 앞 경유점을 학습 항법에 줌 (--planner).\n"
+                                 "끄면 목표로 곧장 (depth 4 m 만 보고 감). RViz: 경로 /hipan/path, 통과 지도 /hipan/clearance")
+        self.nav_plan.setChecked(True)
         self.nav_x, self.nav_y, self.nav_v = QDoubleSpinBox(), QDoubleSpinBox(), QDoubleSpinBox()
         for w, lo, hi, val, pre in [(self.nav_x, -10, 10, 2, "x "), (self.nav_y, -10, 10, 0, "y "),
                                     (self.nav_v, 0.1, 0.8, 0.3, "v ")]:
@@ -247,7 +251,7 @@ class Panel(QMainWindow):
         self.nav_follow.toggled.connect(lambda on: (self.nav_x.setEnabled(not on), self.nav_y.setEnabled(not on)))
         self.nav_x.setEnabled(False)
         self.nav_y.setEnabled(False)
-        for w in [self.nav_follow, self.nav_x, self.nav_y, self.nav_v]:
+        for w in [self.nav_follow, self.nav_plan, self.nav_x, self.nav_y, self.nav_v]:
             h.addWidget(w)
         btn(h, "시작", self.nav_start)
         btn(h, "정지", lambda: self.cmd(["stop", "nav"]), "항법만 내림 — 하위 보행은 0.5 초 뒤 제자리 서기")
@@ -374,13 +378,15 @@ class Panel(QMainWindow):
                                     "'앉히고 종료' 후 '리모컨 + 항법' 으로 다시 시작하세요.\n"
                                     "(리모컨 + 항법 모드에서도 스틱을 움직이면 리모컨이 우선합니다 — 매핑은 그대로 리모컨으로)")
             return
+        plan = "plan" if self.nav_plan.isChecked() else "direct"
         if self.nav_follow.isChecked():
-            args = ["start", "nav", "", "", v]
+            args = ["start", "nav", "", "", v, plan]
             what = "수색/rviz 목표(/goal_pose)"
         else:
             x, y = "%.1f" % self.nav_x.value(), "%.1f" % self.nav_y.value()
-            args = ["start", "nav", x, y, v]
+            args = ["start", "nav", x, y, v, plan]
             what = "앞 %s m, 왼쪽 %s m" % (x, y)
+        what += " · " + ("경로 계획 켬 (숙여 통과 포함)" if plan == "plan" else "경로 계획 끔 (곧장)")
         if self.ask("항법 시작 (LIVE)", "목표: %s, 속도 %s\n\n로봇이 걸어갑니다. 리모컨 스틱을 움직이면 바로 사람이 잡습니다."
                     % (what, v)):
             self.cmd(args)

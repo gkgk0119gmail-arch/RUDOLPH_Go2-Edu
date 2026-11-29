@@ -30,6 +30,8 @@
           "^/go2/front/image$",                 // Go2 내장 머리 카메라 480x270 (front_cam_pub.py, 2 Hz)
           "^/rudolph/.*",                       // 수색: map, searched, belief, goal, status
           "^/hipan/cmd$",                       // 항법 → 하위 보행 명령 [vx vy wz h roll]
+          "^/hipan/path$",                      // 경로 계획 결과 (--planner, camera_init)
+          "^/hipan/clearance$",                 // 통과 지도: 막힘 100 / 숙여 통과 60 / 통과 0 / 모름 -1 (약 2 초마다)
         ],
         // 노트북 → NX : RViz '2D Goal Pose'(항법 목표), 'Publish Point'(요구조자 발견 위치). 그 밖의 제어는 없다
         subscribers: [ "^/goal_pose$", "^/clicked_point$" ],
@@ -47,6 +49,8 @@
         "^/camera/color/image_raw$=2",
         "^/go2/front/image$=2",
         "^/hipan/cmd$=5",
+        "^/hipan/path$=1",
+        "^/hipan/clearance$=0.5",
       ],
     },
   },

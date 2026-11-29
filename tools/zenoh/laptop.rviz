@@ -102,6 +102,24 @@ Visualization Manager:
       Color: 120; 200; 255
       Decay Time: 0
     - Class: rviz_default_plugins/Map
+      Name: 통과 지도 (/hipan/clearance, 검정 막힘 · 회색 숙여 통과)
+      Enabled: true
+      Topic:
+        Value: /hipan/clearance
+        Reliability Policy: Reliable
+        Depth: 1
+      Color Scheme: map
+      Alpha: 0.6
+      Draw Behind: true
+    - Class: rviz_default_plugins/Path
+      Name: 계획 경로 (/hipan/path)
+      Enabled: true
+      Topic:
+        Value: /hipan/path
+      Color: 255; 170; 0
+      Line Style: Billboards
+      Line Width: 0.05
+    - Class: rviz_default_plugins/Map
       Name: 수색 지도 (/rudolph/map)
       Enabled: true
       Topic:
