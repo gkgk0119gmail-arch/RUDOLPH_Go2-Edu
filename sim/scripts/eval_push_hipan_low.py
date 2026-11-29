@@ -3,7 +3,7 @@ standing still in POLICY).
 
     python scripts/eval_push_hipan_low.py --ckpt <teacher> [--student <student.pt>] --out results/hipan_low/push_<name>.json
 
-Cells: height {0.28, 0.20} x command {stand, side vy -0.3} x push {none, 0.3, 0.5, 0.8 m/s lateral impulse to the LEFT,
+Cells: height {0.28, 0.20} x command {stand, side vy -0.3, walk_turn, turn_side (the 20:20 / 20:28 falls)} x push {none, 0.3, 0.5, 0.8 m/s lateral impulse to the LEFT,
 lean: +0.08 m/s to the left every 0.1 s for 2 s}, 64 robots each, 20 ms delay, flat. Push at t = 4 s; falls counted
 from 4 s to 8 s. Load share per foot (FL FR RL RR, normal force) averaged over 2-4 s (before the push) and the
 minimum 0.5 s mean of each rear foot after the push.
@@ -25,13 +25,15 @@ from isaaclab_tasks.utils.hydra import resolve_task_config  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("--ckpt", required=True)
 ap.add_argument("--student")
-ap.add_argument("--per", type=int, default=64)
+ap.add_argument("--per", type=int, default=48)
 ap.add_argument("--out")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.argv = sys.argv[:1]
 HEIGHTS = (0.28, 0.20)
-CMDS = {"stand": (0.0, 0.0, 0.0), "side": (0.0, -0.3, 0.0)}
+CMDS = {"stand": (0.0, 0.0, 0.0), "side": (0.0, -0.3, 0.0),
+        "walk_turn": (0.3, 0.0, 0.26),          # real fall 11-29 20:20 (tipped left, RR unloaded)
+        "turn_side": (0.05, -0.19, -0.77)}      # real fall 11-29 20:28 (turning in place, tipped right, RL weak)
 PUSHES = ["none", "0.3", "0.5", "0.8", "lean"]
 cfg, agent = resolve_task_config("Go2-HiPAN-Low", "rsl_rl_cfg_entry_point")
 cfg.scene.num_envs = args.per * len(HEIGHTS) * len(CMDS) * len(PUSHES)
