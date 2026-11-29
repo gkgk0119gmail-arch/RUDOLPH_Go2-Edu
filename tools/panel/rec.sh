@@ -71,7 +71,7 @@ case "${1:-}" in
 start)
     dur="${2:-}"; name="${3:-}"
     if [ -n "$dur" ]; then
-        [[ "$dur" =~ ^[0-9]+$ ]] && [ "$dur" -ge 1 ] && [ "$dur" -le 600 ] || { echo "✗ 녹화 시간(초): $dur"; exit 1; }
+        [[ "$dur" =~ ^[0-9]+$ ]] && [ "$dur" -ge 1 ] && [ "$dur" -le 1800 ] || { echo "✗ 녹화 시간(초): $dur"; exit 1; }
         okname "$name"
     fi
     alive && { echo "✗ 이미 녹화 중입니다"; exit 1; }

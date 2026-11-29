@@ -7,7 +7,8 @@
     └────────────────────────────────┘ └──────────────────────────┘
     ● 녹화 중 00:07 / 10 초   →  10 초 뒤 NX 가 스스로 정지·저장, 목록에 ✓, 다음 항목으로
     제목 [lie_3m_none]  자세▾ 거리▾ 가림▾ 메모  ☐ 사람 없는 장면 장소▾
-    [● 녹화 (F9)]  자동 정지 [10] 초   [방금 것 지우기]  [미리보기]
+    [● 녹화 (F9)]  ☑자동 정지 [10] 초 [10초][1분][3분][10분]  [방금 것 지우기]  [미리보기]
+    (자동 정지 끄기 = 시간 제한 없음, F9 다시 누르면 정지 → 저장)
 한 클립 = 목록에서 고르고 F9 한 번. 자동 정지·저장은 NX(rec.sh)가 하므로 Wi-Fi 가 끊겨도 저장된다.
 녹화·미리보기는 NX 의 tools/panel/rec.sh (remote.sh rec ...). 저장: NX ~/Desktop/3DOG/cv/data/baseline/<이름>.mp4
 촬영 목록: tools/panel/shot_list.txt (한 줄에 이름 하나, # 은 주석) — 고쳐 쓰면 창을 다시 열 때 반영.
@@ -156,13 +157,21 @@ class CaptureWindow(QWidget):
         row3.addWidget(self.b_rec)
         self.auto = QCheckBox("자동 정지·저장")
         self.auto.setChecked(True)
+        self.auto.setToolTip("끄면 시간 제한 없이 녹화 → 녹화 버튼(F9)을 다시 눌러 정지·저장")
         self.dur = QSpinBox()
-        self.dur.setRange(2, 120)
+        self.dur.setRange(2, 1800)            # 최대 30 분 (시연 촬영)
         self.dur.setValue(10)
+        self.dur.setSingleStep(10)
         self.dur.setSuffix(" 초")
+        self.dur.setToolTip("2 초 ~ 30 분. 더 길게는 '자동 정지·저장'을 끄세요")
         self.auto.toggled.connect(self.dur.setEnabled)
         row3.addWidget(self.auto)
         row3.addWidget(self.dur)
+        for sec, lab in ((10, "10초"), (60, "1분"), (180, "3분"), (600, "10분")):   # 빠른 선택
+            b = QPushButton(lab)
+            b.setMaximumWidth(52)
+            b.clicked.connect(lambda _=False, v=sec: (self.auto.setChecked(True), self.dur.setValue(v)))
+            row3.addWidget(b)
         row3.addStretch(1)
         self.b_undo = QPushButton("방금 것 지우기")
         self.b_undo.clicked.connect(self.undo)
@@ -343,7 +352,7 @@ class CaptureWindow(QWidget):
             s = int(time.time() - self.t_rec0)
             txt = "녹화 중  %02d:%02d" % (s // 60, s % 60)
             if self.rec_for:
-                txt += " / %d 초  →  %s 로 자동 저장" % (self.rec_for, st.get("rec_name", ""))
+                txt += " / %02d:%02d  →  %s 로 자동 저장" % (self.rec_for // 60, self.rec_for % 60, st.get("rec_name", ""))
             col = RED
         elif st.get("pending") == "1":
             txt, col = "정지됨 (저장 안 함, %s 초) — 녹화 버튼을 누르면 지금 제목으로 저장" % st.get("pending_sec", "?"), ORANGE
