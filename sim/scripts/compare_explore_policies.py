@@ -30,8 +30,9 @@ from clue.search2d import CELL, LIMIT_S, OCC, Search, make_building  # noqa: E40
 
 
 class Policy(Search):
-    def __init__(self, b, mode, replan_m, spin=True, min_goal_s=0.0, **kw):
+    def __init__(self, b, mode, replan_m, spin=True, min_goal_s=0.0, max_cl=25, keep="near", **kw):
         super().__init__(b, **kw)
+        self.max_cl, self.keep = max_cl, keep     # tour size; which clusters to keep: nearest / largest expected finds
         self.mode, self.replan_cells = mode, int(round(replan_m / CELL))
         self.spin, self.min_goal_s = spin, min_goal_s       # the real robot does not spin on arrival
         self.n_goals, self.tour, self.cur = 0, [], None
@@ -66,7 +67,10 @@ class Policy(Search):
                 cl.append(dict(rep=i, area=G[i]))
         cl = [c for c in cl if c["area"] > 0]
         far = [c for c in cl if d[tg[c["rep"]]] >= self.min_goal_s]
-        cl = (far or cl)[:25]
+        cl = far or cl
+        if self.keep == "mass" and len(cl) > self.max_cl:      # keep the clusters with the most expected finds
+            cl = sorted(cl, key=lambda c: -c["area"])[:self.max_cl]
+        cl = cl[:self.max_cl]
         if not cl:
             return None
         reps = [tg[c["rep"]] for c in cl]
@@ -170,14 +174,19 @@ POLICIES = {
 
 
 CLUES = dict(none=None, spoken=dict(n_clues=3, quality="spoken"), wrong=dict(n_clues=3, quality="spoken", p_wrong=0.33))
+CLUES["none_w"] = CLUES["wrong"]          # same buildings as "wrong", clues not used (paired baseline)
+NO_CLUES = ("none", "none_w")
 
 
 def job(args):
-    seed, name, cond = args
+    seed, name, cond = args[:3]
+    extra = dict(args[3]) if len(args) > 3 else {}
     b = make_building(seed, **(CLUES[cond] or {}))
     p = dict(POLICIES[name])
+    p.update(extra)
     mode, rm, kappa = p.pop("mode"), p.pop("replan_m"), p.pop("kappa", 1.0)
-    beta = 0.0 if CLUES[cond] is None else 0.75          # trust in the clues (the robot does not know which are wrong)
+    beta = p.pop("beta", 0.75)
+    beta = 0.0 if cond in NO_CLUES else beta          # trust in the clues (the robot does not know which are wrong)
     s = Policy(b, mode, rm, beta=beta, seed=seed, kappa=kappa, early_exit=True, **p)
     r = s.run()
     curve_t = lambda T: sum(1 for x in s.found if x is not None and x <= T)  # noqa: E731
