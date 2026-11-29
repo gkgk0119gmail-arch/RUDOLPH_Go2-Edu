@@ -10,11 +10,11 @@ in : /cloud_registered_body + /Odometry (FAST-LIO, same stamps), /pgo/path (opti
      TF map -> camera_init (go2_pgo), TF body -> hesai_lidar (static, LiDAR origin for free-space rays),
      /hipan/debug (optional: the low policy's base height -> floor under the robot).
 See terrain.py for the cleaning (multi-scan, free-space carving, blobs, trail) and the loop-closure rebuild.
-Levelling: FAST-LIO's frame is as tilted as the robot was when SLAM started (lying down: 4-6 deg -> the floor 0.2-0.7 m
-off at 3-4 m and ground clutter would read as obstacles). While the low policy stands (/hipan/debug state HOLD /
-POLICY) C = R(IMU roll, IMU pitch, LIO yaw) R_lio^T is averaged (same as safety_filter.py); after 100 samples it is
-frozen, applied to every point / pose, and the terrain restarts once. Without /hipan/debug: no levelling.
-Without go2_pgo (no /pgo/path) everything stays in camera_init coordinates, published as 'map' with T = identity.
+Heights (2026-11-29, as safety_filter.py): no map z at all. FAST-LIO's attitude is as tilted as the robot was at SLAM
+start AND drifts while walking (2.5 deg in 40 s), so a scan is levelled on its own: body-frame points (already in
+/cloud_registered_body) rotated by the IMU roll / pitch nearest to the scan (/hipan/debug, while the policy stands),
+height above the floor = levelled z + 0.042 (IMU above base) + h (the policy's base height). Only x, y, yaw come from
+FAST-LIO / go2_pgo. Without /hipan/debug: LIO roll / pitch and h = --base_h.
 """
 import argparse
 import collections
@@ -49,9 +49,8 @@ from tf2_ros import Buffer, TransformListener  # noqa: E402
 tf_buf = Buffer()
 tf_lis = TransformListener(tf_buf, node)
 S = dict(T=(0.0, 0.0, 0.0, 0.0), kf=np.zeros((0, 4)), h=None, lidar=None, tm=None, n=0, t_scan=0.0,
-         kf_clear={},                 # keyframe -> body height above the floor when it was made (crouching changes it)
-         kf_max=0, reset=False, t_rebuild=0.0,
-         rp=None, C=np.eye(3), Csum=np.zeros((3, 3)), nC=0, C_fixed=False)
+         kf_max=0, reset=False, t_rebuild=0.0, n_imu=0)
+dbgs = collections.deque(maxlen=100)         # (receive time, roll, pitch, h) while the policy stands
 odoms = collections.OrderedDict()            # stamp -> (R 3x3, t 3)
 scans = collections.deque(maxlen=3)
 lock = threading.Lock()
@@ -81,19 +80,8 @@ def rpy_mat(r, p, yw):
 
 def on_odom(m):
     p = m.pose.pose.position
-    R = quat_R(m.pose.pose.orientation)
-    if not S["C_fixed"] and S["rp"] is not None:          # map tilt: LIO attitude vs gravity-referenced IMU
-        S["Csum"] += rpy_mat(S["rp"][0], S["rp"][1], math.atan2(R[1, 0], R[0, 0])) @ R.T
-        S["nC"] += 1
-        if S["nC"] >= 100:
-            u, _, vt = np.linalg.svd(S["Csum"] / S["nC"])
-            C = u @ vt
-            tilt = math.degrees(math.acos(max(-1.0, min(1.0, C[2, 2]))))
-            with lock:
-                S["C"], S["C_fixed"], S["reset"] = C, True, "levelled"
-            log.info("levelled: FAST-LIO frame is %.1f deg off gravity -> corrected, terrain restarts" % tilt)
     with lock:
-        odoms[round(stamp(m), 4)] = (S["C"] @ R, S["C"] @ np.array([p.x, p.y, p.z]))
+        odoms[round(stamp(m), 4)] = (quat_R(m.pose.pose.orientation), np.array([p.x, p.y, p.z]))
         while len(odoms) > 60:
             odoms.popitem(last=False)
 
@@ -111,24 +99,13 @@ def on_scan(m):
     xyz = xyz[np.isfinite(xyz).all(1)]
     # the robot's own trunk and legs (body = trunk IMU): drop a box around it
     own = (np.abs(xyz[:, 0]) < 0.50) & (np.abs(xyz[:, 1]) < 0.30) & (xyz[:, 2] > -0.55) & (xyz[:, 2] < 0.30)
-    scans.append((round(stamp(m), 4), xyz[~own]))
-
-
-def level_map(P):
-    """Map-frame positions (N, 3) levelled with C (C acts in the odometry frame: map = T o odom)."""
-    if not S["C_fixed"]:
-        return P
-    tx, ty, tz, a = S["T"]
-    Rz = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
-    t = np.array([tx, ty, tz])
-    return (P - t) @ (Rz @ S["C"] @ Rz.T).T + t
+    scans.append((round(stamp(m), 4), xyz[~own], now))
 
 
 def on_path(m):
     kf = np.array([(p.pose.position.x, p.pose.position.y, p.pose.position.z, yaw_of(p.pose.orientation))
                    for p in m.poses]).reshape(-1, 4)
-    if len(kf):
-        kf[:, :3] = level_map(kf[:, :3])
+    kf[:, 2] = 0.0           # heights are above the floor, not map z: keyframes only place x, y, yaw
     with lock:
         # SLAM restarted (go2_pgo starts a new path): the old keyframe ids mean other places now -> start over
         if S["kf_max"] > 10 and len(kf) < 0.5 * S["kf_max"]:
@@ -138,10 +115,11 @@ def on_path(m):
 
 
 def on_dbg(m):
-    if len(m.data) > 9 and m.data[9] > 0.05:
-        S["h"] = float(m.data[9])
-    if len(m.data) > 12:     # [state, cmd 5, est 5, roll, pitch, yaw, ...]; IMU roll / pitch only while standing
-        S["rp"] = (float(m.data[11]), float(m.data[12])) if int(m.data[0]) in (2, 3) else None
+    """[state, cmd 5, est 5 (vx vy vz h roll), roll, pitch, yaw, ...]: IMU roll / pitch + base height while standing."""
+    d = m.data
+    if len(d) > 12 and int(d[0]) in (2, 3):
+        h = float(d[9]) if d[9] > 0.05 else args.base_h
+        dbgs.append((time.time(), float(d[11]), float(d[12]), h))
 
 
 node.create_subscription(Odometry, "/Odometry", on_odom, 20)
@@ -192,7 +170,7 @@ def work():
         if not scans:
             time.sleep(0.01)
             continue
-        st, xyz = scans.popleft()
+        st, xyz, t_rx = scans.popleft()
         with lock:
             od = odoms.get(st)
             if od is None and odoms:                          # nearest odometry within 50 ms
@@ -203,25 +181,38 @@ def work():
             continue
         R, t = od
         lid = S["lidar"] if S["lidar"] is not None else np.array([0.17, 0.0, 0.12])
-        pts = to_map(xyz @ R.T + t)
-        sensor = to_map(R @ lid + t)[0]
-        body = to_map(t)[0]
-        yaw = math.atan2(R[1, 0], R[0, 0]) + S["T"][3]
+        yaw_lio = math.atan2(R[1, 0], R[0, 0])
+        imu = min(dbgs, key=lambda d: abs(d[0] - t_rx)) if dbgs else None
+        if imu is not None and abs(imu[0] - t_rx) < 0.1:          # gravity from the IMU nearest to the scan
+            Rg, clear = rpy_mat(imu[1], imu[2], 0.0), args.imu_above_base + imu[3]
+            S["n_imu"] += 1
+        else:                                                      # LIO roll / pitch (tilted, drifts) as a fallback
+            c, s_ = math.cos(-yaw_lio), math.sin(-yaw_lio)
+            Rg, clear = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]]) @ R, args.imu_above_base + args.base_h
+        yaw = yaw_lio + S["T"][3]                                  # heading in the map frame
+        bxy = to_map(t)[0, :2]
+        cy, sy = math.cos(yaw), math.sin(yaw)
+
+        def place(pb):
+            g = np.atleast_2d(pb) @ Rg.T                           # levelled, x along the heading
+            return np.stack([bxy[0] + cy * g[:, 0] - sy * g[:, 1], bxy[1] + sy * g[:, 0] + cy * g[:, 1],
+                             g[:, 2] + clear], 1)                  # z = height above the floor
+
+        pts = place(xyz)
+        sensor = place(lid)[0]
+        body = np.array([bxy[0], bxy[1], clear])
         if S["reset"]:
             with lock:
-                why, S["tm"], S["kf_clear"], S["reset"] = S["reset"], None, {}, False
+                why, S["tm"], S["reset"] = S["reset"], None, False
             log.warn("terrain starts over: %s" % why)
         if S["tm"] is None:
             S["tm"] = TerrainMap(size_m=args.size, center_xy=(body[0], body[1]), max_rays=args.max_rays,
-                                 body_h=args.base_h + args.imu_above_base, carve_every=1)  # scans already thinned
+                                 floor_z=0.0, carve_every=1)       # heights above the floor; scans already thinned
             log.info("terrain started at (%.1f, %.1f), %.0f m square" % (body[0], body[1], args.size))
         tm = S["tm"]
         k, kpose = (len(kf) - 1, tuple(kf[-1])) if len(kf) else (-1, (0.0, 0.0, 0.0, 0.0))
-        floor = None if S["h"] is None else body[2] - args.imu_above_base - S["h"]
-        if k >= 0 and k not in S["kf_clear"]:
-            S["kf_clear"][k] = args.imu_above_base + (S["h"] if S["h"] is not None else args.base_h)
         with lock:
-            tm.add_robot(body[0], body[1], body[2], yaw, floor)
+            tm.add_robot(body[0], body[1], body[2], yaw)
             tm.add_scan_kf(k, kpose, pts, sensor)
         S["n"] += 1
 
@@ -234,7 +225,7 @@ def publish():
     with lock:
         kf = S["kf"]
         t0 = time.time()
-        trail = [tuple(p) + ((p[2] - S["kf_clear"][i],) if i in S["kf_clear"] else ()) for i, p in enumerate(kf)]
+        trail = [tuple(p) for p in kf]
         rebuilt = False
         if time.time() - S["t_rebuild"] > args.rebuild_every:
             rebuilt = tm.maybe_rebuild({i: tuple(p) for i, p in enumerate(kf)}, trail_poses=trail)
@@ -262,8 +253,9 @@ def publish():
         log.info("loop closure: terrain rebuilt at %d keyframes (%.2f s)" % (len(kf), dt_rb))
     if S["n"] and S["n"] % 50 < 5:
         cnt = np.bincount(cls.ravel(), minlength=4)
-        log.info("scans %d, keyframes %d, cells block %d creep %d free %d (%.0f x %.0f m)" % (
-            S["n"], len(kf), cnt[0], cnt[1], cnt[2], (c1 - c0) * tm.res, (r1 - r0) * tm.res))
+        log.info("scans %d (IMU-levelled %d%%), keyframes %d, cells block %d creep %d free %d (%.0f x %.0f m)" % (
+            S["n"], 100 * S["n_imu"] // max(S["n"], 1), len(kf), cnt[0], cnt[1], cnt[2],
+            (c1 - c0) * tm.res, (r1 - r0) * tm.res))
 
 
 threading.Thread(target=work, daemon=True).start()
