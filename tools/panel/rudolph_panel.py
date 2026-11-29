@@ -502,8 +502,9 @@ class Panel(QMainWindow):
                     extra = "모델 %s · 명령 %s" % (st.get("low_model") or "?",
                                                 {"remote": "리모컨만", "topic": "리모컨 + 항법"}.get(st.get("low_src"), "?"))
                 if k == "slam" and on:
-                    extra = "FAST-LIO %s · 라이다 %s" % ("✓" if st.get("fastlio") == "1" else "…",
-                                                        "✓" if st.get("hesai") == "1" else "✗ 꺼짐 (지도 안 쌓임)")
+                    extra = "FAST-LIO %s · 라이다 %s · 지형 %s" % ("✓" if st.get("fastlio") == "1" else "…",
+                                                              "✓" if st.get("hesai") == "1" else "✗ 꺼짐 (지도 안 쌓임)",
+                                                              "✓" if st.get("terrain") == "1" else "…")
                 if k == "sensors" and on:
                     extra = "Hesai %s · RealSense %s" % ("✓" if st.get("hesai") == "1" else "…",
                                                         "✓" if st.get("realsense") == "1" else "…")

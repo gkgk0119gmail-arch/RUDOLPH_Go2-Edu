@@ -51,6 +51,7 @@
         "^/hipan/cmd$=5",
         "^/hipan/path$=1",
         "^/hipan/clearance$=0.5",
+        "^/rudolph/terrain$=0.5",               // 공유 2.5D 지형 (1 Hz 발행, 0.1 m)
       ],
     },
   },

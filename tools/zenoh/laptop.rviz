@@ -102,8 +102,18 @@ Visualization Manager:
       Color: 120; 200; 255
       Decay Time: 0
     - Class: rviz_default_plugins/Map
-      Name: 통과 지도 (/hipan/clearance, 검정 막힘 · 회색 숙여 통과)
+      Name: 공유 지형 (/rudolph/terrain, 검정 막힘 · 회색 숙여 통과, 루프 보정·노이즈 제거)
       Enabled: true
+      Topic:
+        Value: /rudolph/terrain
+        Reliability Policy: Reliable
+        Depth: 1
+      Color Scheme: map
+      Alpha: 0.6
+      Draw Behind: true
+    - Class: rviz_default_plugins/Map
+      Name: 통과 지도 (/hipan/clearance, 지형 노드 없을 때 항법 자체 격자)
+      Enabled: false
       Topic:
         Value: /hipan/clearance
         Reliability Policy: Reliable

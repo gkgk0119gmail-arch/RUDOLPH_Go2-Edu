@@ -39,6 +39,9 @@ ap.add_argument("--depth_topic", default="/camera/depth/image_rect_raw")
 ap.add_argument("--planner", action="store_true", help="follow a planned path (needs /cloud_registered)")
 ap.add_argument("--carrot", type=float, default=2.0, help="waypoint distance along the path [m]")
 ap.add_argument("--map_size", type=float, default=80.0, help="planning map square around the start [m]")
+ap.add_argument("--terrain", type=int, default=1,
+                help="1: plan on the shared, loop-closed, noise-cleaned /rudolph/terrain (terrain_node.py, started with "
+                     "SLAM by the panel); falls back to the local grid if it is not there; 0: local grid only")
 # Optional safety envelope, OFF by default: the student is run exactly as trained. (First live run: it asked for
 # 0.9 m/s + yaw / side-step / height / roll changes and the low-level policy lost balance; the fix belongs in training,
 # not here.) If enabled, the clipped / smoothed command is what runs AND what the student sees as its previous command.
@@ -63,6 +66,42 @@ if args.planner:
     from clearance_map import LivePlanner
 
     PL = LivePlanner(size_m=args.map_size, carrot_m=args.carrot)
+    if args.terrain:
+        # shared terrain (map frame): wait briefly for it; without it keep the local LivePlanner
+        from terrain import TerrainPlanner, decode
+        from tf2_ros import Buffer, TransformListener
+
+        TERR = {}
+        _sub = node.create_subscription(OccupancyGrid, "/rudolph/terrain", lambda m: TERR.setdefault("m", m), 1)
+        t_w = time.time()
+        while "m" not in TERR and time.time() - t_w < 3.0:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        node.destroy_subscription(_sub)
+        if "m" in TERR:
+            PL.alive = False                                   # stop the local planner thread
+            PL = TerrainPlanner(carrot_m=args.carrot)
+            tf_buf = Buffer()
+            tf_lis = TransformListener(tf_buf, node)
+
+            def on_terrain(m):
+                PL.set_terrain(decode(m.data).reshape(m.info.height, m.info.width), m.info.origin.position.x,
+                               m.info.origin.position.y, m.info.resolution)
+
+            def update_T():
+                try:
+                    tr = tf_buf.lookup_transform("map", "camera_init", rclpy.time.Time()).transform
+                    q = tr.rotation
+                    PL.set_T((tr.translation.x, tr.translation.y, tr.translation.z,
+                              np.arctan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))))
+                except Exception:  # noqa: BLE001  (no PGO: identity)
+                    pass
+
+            on_terrain(TERR["m"])
+            node.create_subscription(OccupancyGrid, "/rudolph/terrain", on_terrain, 1)
+            node.create_timer(0.5, update_T)
+            node.get_logger().info("planner: shared terrain /rudolph/terrain (loop-closed, cleaned)")
+        else:
+            node.get_logger().warn("planner: no /rudolph/terrain in 3 s (terrain_node.py not running?) -> local grid")
 
 
 def on_odom(m):
@@ -114,7 +153,8 @@ node.create_subscription(CameraInfo, "/camera/depth/camera_info", on_info, 2)
 node.create_subscription(PoseStamped, "/goal_pose", on_goal, 2)
 pub = node.create_publisher(Float32MultiArray, "/hipan/cmd" if args.live else "/hipan/cmd_shadow", 10)
 if PL is not None:
-    node.create_subscription(PointCloud2, "/cloud_registered", on_cloud, 5)
+    if not hasattr(PL, "set_terrain"):                              # only the local planner needs the scans
+        node.create_subscription(PointCloud2, "/cloud_registered", on_cloud, 5)
     pub_path = node.create_publisher(PathMsg, "/hipan/path", 2)
     pub_cmap = node.create_publisher(OccupancyGrid, "/hipan/clearance", 1)
 

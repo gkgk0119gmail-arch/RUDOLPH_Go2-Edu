@@ -38,7 +38,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"     # NX: ~/Desktop/3
 PANEL="$ROOT/tools/panel"
 LOGDIR="$ROOT/deploy/logs/panel"
 JOB_LOG="$LOGDIR/job.log"
-JOBS="sensors slam low nav search"
+JOBS="sensors slam low nav search terrain"   # terrain: SLAM 과 같이 뜨고 같이 내려간다
 mkdir -p "$LOGDIR"
 
 light () { taskset -cp 0-3 $$ >/dev/null 2>&1; renice -n 19 -p $$ >/dev/null 2>&1; }
@@ -74,6 +74,7 @@ pat_of () {
         low)     echo 'lib/go2_hipan_low/hipan_low_node' ;;
         nav)     echo 'run_hipan_nav.py' ;;
         search)  echo 'rudolph_search.py' ;;
+        terrain) echo 'terrain_node.py' ;;
     esac
 }
 
@@ -153,7 +154,9 @@ start)
         has fastlio_mapping && { echo "✗ FAST-LIO 가 이미 돌고 있습니다 (제어판 밖에서 띄운 SLAM) — SLAM 정지 후 다시 시작하세요"; exit 1; }
         # ★ 루프 클로저(PGO) 항상 켬: 없으면 드리프트 전후 스캔이 그대로 쌓여 지도가 두 겹이 된다 (2026-11-29).
         #   보정된 지도 /pgo/map, 저장 /pgo/save_map. 항법·수색은 FAST-LIO 원본(/Odometry, /cloud_registered)을 그대로 쓴다
-        run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=true" ;;
+        run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=true"
+        # 공유 2.5D 지형 (deploy/terrain_node.py → /rudolph/terrain): 경로 계획·수색이 같이 쓴다. FAST-LIO 가 뜬 뒤
+        has terrain_node.py || run_in_tmux terrain "source env.sh; cd deploy; sleep 8; nice -n 5 python3 terrain_node.py" ;;
     low)
         m="${3:-v6c}"; s="${4:-remote}"
         [[ "$m" =~ ^[A-Za-z0-9_]+$ ]] || { echo "✗ 모델 이름: $m"; exit 1; }
@@ -186,7 +189,8 @@ stop)
     low)
         # ★ kill 금지: 노드가 스스로 서기 → 앉기 → 종료
         "$ROOT/deploy/stop_hipan_low.sh" ;;
-    sensors|slam|nav|search)
+    sensors|slam|nav|search|terrain)
+        [ "$job" = slam ] && "$0" stop terrain >/dev/null 2>&1   # 지형은 SLAM 과 같이 내린다
         PROCS="$(procs)"
         if [ "$job" = sensors ] && has slam_mapping.sh; then
             echo "✗ 지금 센서는 SLAM 이 띄운 것입니다 — 'SLAM 정지' 로 같이 끄세요 (센서만 끄면 SLAM 이 라이다 없이 남습니다)"; exit 1
@@ -201,7 +205,7 @@ stop)
             sleep 0.5
         done
         echo "✗ $job 이(가) 10 초 안에 안 내려갔습니다 — 화면 탭을 보세요" ; exit 1 ;;
-    *) echo "✗ stop sensors|slam|low|nav|search"; exit 1 ;;
+    *) echo "✗ stop sensors|slam|low|nav|search|terrain"; exit 1 ;;
     esac
     ;;
 savemap)

@@ -41,7 +41,7 @@ sys.path.insert(0, str(REPO / "sim"))
 from clue import schema as SCH  # noqa: E402
 from clue.live import LiveGrid, LiveSearch  # noqa: E402
 from clue.prompts import PROMPTS  # noqa: E402
-from clue.search2d import CELL, FREE, OCC  # noqa: E402
+from clue.search2d import CELL, FREE, OCC, UNK  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--live", action="store_true", help="also publish /goal_pose (the nav student walks there)")
@@ -64,6 +64,7 @@ node = rclpy.create_node("rudolph_search")
 log = node.get_logger()
 S = dict(pose=None, pose_t=0.0, grid=None, search=None, goal=None, goal_t=0.0, dirty=True, n_scans=0, msgs=[],
          trail=[], goals=[], odom=None, T=(0.0, 0.0, 0.0, 0.0), pgo_pts=None, pgo_new=False, kf=np.zeros((0, 4)),
+         terrain=None, known=None,
          kf_done=np.zeros((0, 4)), rebuild_t=0.0, n_rebuild=0)
 FRAME = "map" if args.map == "pgo" else args.odom_frame        # frame of the grid, the pose and the goals
 lock = threading.Lock()
@@ -169,13 +170,63 @@ def on_pgo_path(m):
         S["kf"] = kf
 
 
+def on_terrain(m):
+    from terrain import decode
+    cls = decode(m.data).reshape(m.info.height, m.info.width)
+    with lock:
+        if S["terrain"] is None:
+            status("shared terrain in: frontiers and travel use /rudolph/terrain (crouch-passable = passable)")
+        S["terrain"] = (cls, m.info.origin.position.x, m.info.origin.position.y, m.info.resolution)
+        S["pgo_new"] = True
+
+
+def pooled_known():
+    """The shared 0.1 m terrain seen at the search grid (0.2 m): each search cell looks at 2 x 2 points inside it;
+    any BLOCK -> OCC, else any FREE / CREEP -> FREE (crouching is how this robot gets through), else UNK."""
+    from clearance_map import BLOCK, CREEP, FREE as T_FREE
+    g = S["grid"]
+    cls, x0, y0, res = S["terrain"]
+    h, w = cls.shape
+    known = np.full((g.n, g.n), UNK, np.int8)
+    # search cells covering the terrain window
+    r_a, c_a = g.cell(x0, y0 + h * res)
+    r_b, c_b = g.cell(x0 + w * res, y0)
+    r_a, c_a, r_b, c_b = max(0, int(r_a)), max(0, int(c_a)), min(g.n - 1, int(r_b)), min(g.n - 1, int(c_b))
+    if r_a > r_b or c_a > c_b:
+        return known
+    rr, cc = np.mgrid[r_a:r_b + 1, c_a:c_b + 1]
+    wx, wy = g.world(rr, cc)
+    blk, pas = np.zeros(rr.shape, bool), np.zeros(rr.shape, bool)
+    for dx in (-CELL / 4, CELL / 4):
+        for dy in (-CELL / 4, CELL / 4):
+            ti = np.floor((wy + dy - y0) / res).astype(int)
+            tj = np.floor((wx + dx - x0) / res).astype(int)
+            inb = (ti >= 0) & (ti < h) & (tj >= 0) & (tj < w)
+            v = np.full(rr.shape, -1, np.int16)
+            v[inb] = cls[ti[inb], tj[inb]]
+            blk |= v == BLOCK
+            pas |= (v == T_FREE) | (v == CREEP)
+    sub = np.full(rr.shape, UNK, np.int8)
+    sub[pas] = FREE
+    sub[blk] = OCC
+    known[r_a:r_b + 1, c_a:c_b + 1] = sub
+    return known
+
+
 def rebuild_from_pgo():
-    """Grid from the whole loop-closed map, 'searched' replayed along the optimized keyframes (lock held)."""
+    """Map from the shared terrain (else the whole loop-closed /pgo/map), 'searched' replayed along the optimized
+    keyframes (lock held)."""
     g, s, kf = S["grid"], S["search"], S["kf"]
     if len(kf) == 0:
         return
-    g.rebuild(S["pgo_pts"], kf[:, :3])
-    s.set_map(g.known())
+    if S["terrain"] is not None:
+        S["known"] = pooled_known()
+    else:
+        if S["pgo_pts"] is None:
+            return
+        g.rebuild(S["pgo_pts"], kf[:, :3])
+        S["known"] = g.known()
+    s.set_map(S["known"])
     done = S["kf_done"]
     n = min(len(done), len(kf))
     moved = n > 0 and float(np.hypot(*(kf[:n, :2] - done[:n, :2]).T).max()) > 0.3
@@ -266,6 +317,7 @@ if args.map == "pgo":
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
     node.create_subscription(PointCloud2, "/pgo/map", on_pgo_map, latched)
     node.create_subscription(PathMsg, "/pgo/path", on_pgo_path, 2)
+    node.create_subscription(OccupancyGrid, "/rudolph/terrain", on_terrain, 1)
 pub_goal = node.create_publisher(PoseStamped, "/rudolph/goal", 2)
 pub_nav = node.create_publisher(PoseStamped, "/goal_pose", 2) if args.live else None
 pub_map = node.create_publisher(OccupancyGrid, "/rudolph/map", 1)
@@ -320,7 +372,7 @@ def cycle():
         if not g.inside(px, py):
             status("robot outside the %.0f m map square: restart with a larger --size" % args.size)
             return
-        s.set_map(g.known())
+        s.set_map(S["known"] if S["known"] is not None else g.known())
         s.set_pose(g.cell(px, py), yaw)
         s.look()
         goal = S["goal"]

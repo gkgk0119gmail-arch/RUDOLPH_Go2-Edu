@@ -310,6 +310,8 @@ class LiveSearch(Search):
             self.plan_map[self.pos] = FREE
         # plan only inside the mapped area (+ margin): the full 60 m square is mostly unknown and 10x slower on the NX
         ys, xs = np.nonzero(self.known != UNK)
+        if len(ys) == 0:                             # nothing mapped yet (SLAM just started): no goal this cycle
+            return None, None
         m = 10
         y0, y1 = max(min(ys.min(), self.pos[0]) - m, 0), min(max(ys.max(), self.pos[0]) + m + 1, self.known.shape[0])
         x0, x1 = max(min(xs.min(), self.pos[1]) - m, 0), min(max(xs.max(), self.pos[1]) + m + 1, self.known.shape[1])
