@@ -33,7 +33,7 @@ fi
 echo "[laptop] NX 브리지: $(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" "$NX_ROOT/tools/panel/remote.sh bridge start" 2>&1 | tail -1)"
 
 # 화면 고르기: 둘째 인자 slam|sensors, 없으면 NX 에 FAST-LIO 가 떠 있는지 보고 정한다.
-#   ★ 2026-11-28: '센서만' 일 때는 FAST-LIO 가 없어 camera_init 좌표가 없다 → laptop.rviz 는 Global Status 오류, 스캔 안 보임.
+#   ★ 2026-11-29: '센서만' 일 때는 FAST-LIO 가 없어 camera_init 좌표가 없다 → laptop.rviz 는 Global Status 오류, 스캔 안 보임.
 #     그때는 laptop_sensors.rviz (Fixed Frame hesai_lidar, Hesai 원본 /lidar_points) 로 본다.
 VIEW="${2:-}"
 if [ -z "$VIEW" ]; then
