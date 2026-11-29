@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from afterimage import align, masks_for, track_point
-from style import INK, NODE, ROOT, note, plt, save, title
+from style import INK, NODE, OUT, ROOT, note, plt, save, title
 
 
 D = ROOT / "cv/data/demo_1129"
@@ -81,6 +81,17 @@ def main():
         boxes.append((xs_.min(), ys_.min(), xs_.max(), ys_.max()))
 
     H, W = comp.shape[:2]
+    # main photo alone, full resolution: clean (band only) and with the ①②③ labels
+    cv2.imwrite(str(OUT / "r1_afterimage_main.png"), cv2.cvtColor(comp, cv2.COLOR_RGB2BGR))
+    fm = plt.figure(figsize=(W / 100, H / 100), dpi=100)
+    am = fm.add_axes([0, 0, 1, 1])
+    am.imshow(comp)
+    am.axis("off")
+    for i, (bx0, by0, bx1, by1) in enumerate(boxes):
+        am.text(bx0 + (bx1 - bx0) * 0.1, by0 - H * 0.035, "①②③"[i], fontsize=28, color="#2c3e50", ha="center",
+                va="center", bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="none", alpha=0.6))
+    fm.savefig(OUT / "r1_afterimage_main_numbered.png", dpi=100)
+    plt.close(fm)
     fig = plt.figure(figsize=(16, 13))
     title(fig, "시연 (11-29): 리모컨 높이 명령으로 숙여 지나가기 — 학습한 HiPAN 하위 보행 정책이 낮은 자세로 걸음",
           "위: 삼각대 사진 3장을 빈 배경 위에 겹친 잔상 ① 멀리 → ② 호스 밑에서 숙임 → ③ 가까이 · 아래: 같은 코스의 루돌프 머리 카메라 (같은 순간 아님) · "
