@@ -47,7 +47,8 @@ envs () { set +u; source "$ROOT/env.sh" >/dev/null 2>&1; set -u; }   # ROS setup
 PROCS=""
 # tmux 서버는 처음 받은 명령줄을 끝까지 달고 있어서 빼야 한다 (작업이 끝나도 '돌고 있음'으로 보인다)
 procs () { ps -eo args= | grep -v -e '^tmux' -e 'remote.sh'; }
-has () { case "$PROCS" in *"$1"*) return 0 ;; esac; return 1; }
+# 패턴은 'a|b' 로 여러 개 (그중 하나라도)
+has () { local p; local IFS='|'; for p in $1; do case "$PROCS" in *"$p"*) return 0 ;; esac; done; return 1; }
 flag () { if has "$2"; then echo "$1=1"; else echo "$1=0"; fi; }
 sess () { tmux has-session -t "rd_$1" 2>/dev/null; }
 # 그 작업이 rd_<작업> tmux 창 안에서 돌고 있나: 작업 프로세스의 부모를 거슬러 올라가 창의 셸(pane_pid)이 나오는지.
@@ -70,7 +71,7 @@ sess_live () {
 pat_of () {
     case "$1" in
         sensors) echo 'start_sensors.sh' ;;
-        slam)    echo 'slam_lio.launch.py' ;;   # slam_mapping.sh 도 이걸 띄운다. 제어판 밖에서 직접 launch 한 것도 잡힘
+        slam)    echo 'slam_mapping.sh|slam_lio.launch.py' ;;   # 감싸는 스크립트와 launch 둘 다 (launch 만 죽고 센서가 남는 경우, 제어판 밖에서 직접 launch 한 경우)
         low)     echo 'lib/go2_hipan_low/hipan_low_node' ;;
         nav)     echo 'run_hipan_nav.py' ;;
         search)  echo 'rudolph_search.py' ;;
@@ -80,10 +81,13 @@ pat_of () {
 
 # 패턴에 맞는 PID (이 셸과 부모 sshd 는 뺀다 — pkill -f 가 자기 셸을 죽이는 문제)
 pids_of () {
-    local p="$1"
+    local pats="$1" p
     ps -eo pid=,args= | while read -r pid args; do
         [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue
-        case "$args" in tmux*|*remote.sh*) continue ;; *"$p"*) echo "$pid" ;; esac
+        case "$args" in tmux*|*remote.sh*) continue ;; esac
+        local IFS='|'
+        for p in $pats; do case "$args" in *"$p"*) echo "$pid"; break ;; esac; done
+        unset IFS
     done
 }
 
@@ -229,7 +233,13 @@ stop)
             [ -z "$(pids_of "$(pat_of "$job")")" ] && { echo "✓ 정지: $job"; exit 0; }
             sleep 0.5
         done
-        echo "✗ $job 이(가) 10 초 안에 안 내려갔습니다 — 화면 탭을 보세요" ; exit 1 ;;
+        # Ctrl+C 를 무시하는 것이 있다 (2026-11-29: 자식 없이 남은 ros2 launch) → SIGTERM (스크립트들은 TERM 에도 정리한다)
+        for p in $(pids_of "$(pat_of "$job")"); do kill -TERM "$p" 2>/dev/null; done
+        for i in $(seq 1 10); do
+            [ -z "$(pids_of "$(pat_of "$job")")" ] && { echo "✓ 정지: $job (SIGTERM)"; exit 0; }
+            sleep 0.5
+        done
+        echo "✗ $job 이(가) 15 초 안에 안 내려갔습니다 — 화면 탭을 보세요" ; exit 1 ;;
     *) echo "✗ stop sensors|slam|low|nav|search|terrain"; exit 1 ;;
     esac
     ;;
