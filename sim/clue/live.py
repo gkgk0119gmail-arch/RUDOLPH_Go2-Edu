@@ -115,6 +115,57 @@ class LiveGrid:
                 np.add.at(self.miss, (rr[inb], cc[inb]), 1)
         self.mark_footprint(pose_xyz[0], pose_xyz[1])
 
+    def rebuild(self, pts: np.ndarray, kf_xyz: np.ndarray, tile: float = 1.0):
+        """Replace the grid with one built from a whole loop-closed map (go2_pgo /pgo/map, map frame) and the
+        optimized keyframe positions (/pgo/path). Scans added one by one keep their drift forever (a wall seen before
+        and after a drift ends up twice); this rebuild follows every loop-closure correction.
+
+        floor: per `tile` m tile, 10th percentile of z among points 0.15-1.2 m below the nearest keyframe body (same
+               idea as _floor, per tile so the leftover z drift is absorbed); tiles without floor points take the
+               nearest tile that has one.
+        hits / floor counts as in add_scan; no ray clearing (the PGO map is already filtered of one-off points), so
+        free = floor seen or robot footprint along the keyframe path."""
+        from scipy.spatial import cKDTree
+        self.hits[:] = 0
+        self.miss[:] = 0
+        self.floor[:] = 0
+        self.foot[:] = False
+        if len(kf_xyz) == 0 or len(pts) == 0:
+            return
+        r, c = self.cell(pts[:, 0], pts[:, 1])
+        ok = (r >= 0) & (r < self.n) & (c >= 0) & (c < self.n)
+        pts, r, c = pts[ok], r[ok], c[ok]
+        _, near = cKDTree(kf_xyz[:, :2]).query(pts[:, :2])
+        dz = kf_xyz[near, 2] - pts[:, 2]
+        k = max(1, int(round(tile / CELL)))
+        nt = (self.n + k - 1) // k
+        tid = (r // k) * nt + (c // k)
+        cand = (dz > 0.15) & (dz < 1.2)
+        fl = np.full(nt * nt, np.nan)
+        if cand.any():
+            t_c, z_c = tid[cand], pts[cand, 2]
+            o = np.lexsort((z_c, t_c))
+            t_s, z_s = t_c[o], z_c[o]
+            first = np.flatnonzero(np.r_[True, t_s[1:] != t_s[:-1]])
+            cnt = np.diff(np.r_[first, len(t_s)])
+            good = cnt >= 10
+            fl[t_s[first[good]]] = z_s[first[good] + (cnt[good] * 0.1).astype(int)]
+        fl = fl.reshape(nt, nt)
+        if np.isnan(fl).all():
+            return
+        miss_t = np.isnan(fl)
+        if miss_t.any():
+            idx = ndimage.distance_transform_edt(miss_t, return_distances=False, return_indices=True)
+            fl = fl[tuple(idx)]
+        self.floor_z = float(np.nanmedian(fl))
+        rel = pts[:, 2] - fl.ravel()[tid]
+        obs = (rel >= self.obs_min) & (rel <= self.obs_max)
+        flo = np.abs(rel) <= self.floor_tol
+        np.add.at(self.hits, (r[obs], c[obs]), 1)
+        np.add.at(self.floor, (r[flo], c[flo]), 1)
+        for x, y in kf_xyz[:, :2]:
+            self.mark_footprint(x, y)
+
     def mark_footprint(self, x, y):
         r, c = self.cell(x, y)
         k = int(math.ceil(self.foot_r / CELL))
