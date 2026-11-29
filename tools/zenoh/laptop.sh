@@ -2,12 +2,13 @@
 # ============================================================================
 #  laptop.sh — 노트북에서 NX 토픽을 RViz 로 보기 (Zenoh 브리지 + SSH 터널 + RViz)
 #
-#     RUDOLPH_NX=unitree@<NX 와이파이 주소> tools/zenoh/laptop.sh
+#     RUDOLPH_NX=unitree@<NX 와이파이 주소> tools/zenoh/laptop.sh            # 화면 자동 (SLAM 이 켜져 있으면 지도, 아니면 센서)
+#     tools/zenoh/laptop.sh unitree@<주소> slam|sensors                       # 화면 직접 고르기
 #
 #  제어판의 'RViz (노트북)' 버튼이 이것을 부른다. 하는 일:
 #    1) NX 브리지 켜기 (remote.sh bridge start — 이미 떠 있으면 그대로)
 #    2) 노트북 브리지 + SSH 터널 (link.sh)
-#    3) rviz2 (tools/zenoh/laptop.rviz). RViz 를 닫으면 노트북 브리지·터널도 내린다 (NX 브리지는 남김)
+#    3) rviz2 — SLAM 이 떠 있으면 laptop.rviz (지도, camera_init), 아니면 laptop_sensors.rviz (원본 스캔, hesai_lidar). RViz 를 닫으면 노트북 브리지·터널도 내린다 (NX 브리지는 남김)
 #  노트북: Ubuntu 22.04 + ROS 2 Humble. NX(Foxy)와 메시지 정의가 같아서 그대로 보인다.
 # ============================================================================
 set -u
@@ -31,6 +32,16 @@ fi
 
 echo "[laptop] NX 브리지: $(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" "$NX_ROOT/tools/panel/remote.sh bridge start" 2>&1 | tail -1)"
 
+# 화면 고르기: 둘째 인자 slam|sensors, 없으면 NX 에 FAST-LIO 가 떠 있는지 보고 정한다.
+#   ★ 2026-11-28: '센서만' 일 때는 FAST-LIO 가 없어 camera_init 좌표가 없다 → laptop.rviz 는 Global Status 오류, 스캔 안 보임.
+#     그때는 laptop_sensors.rviz (Fixed Frame hesai_lidar, Hesai 원본 /lidar_points) 로 본다.
+VIEW="${2:-}"
+if [ -z "$VIEW" ]; then
+    st="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" "$NX_ROOT/tools/panel/remote.sh status" 2>/dev/null)"
+    case "$st" in *fastlio=1*) VIEW=slam ;; *) VIEW=sensors ;; esac
+fi
+if [ "$VIEW" = slam ]; then RVIZ="$HERE/laptop.rviz"; FF=camera_init; else RVIZ="$HERE/laptop_sensors.rviz"; FF=hesai_lidar; fi
+
 LP=""
 cleanup () { [ -n "$LP" ] && kill -TERM -- "-$LP" 2>/dev/null; }
 trap cleanup EXIT
@@ -44,5 +55,6 @@ else
     kill -0 "$LP" 2>/dev/null || { echo "[laptop] ✗ 브리지가 바로 죽었습니다"; tail -5 "${TMPDIR:-/tmp}/rudolph_laptop_bridge.log"; exit 1; }
     echo "[laptop] 브리지 → SSH 터널 → $HOST  (로그: ${TMPDIR:-/tmp}/rudolph_laptop_bridge.log, rudolph_tunnel.log)"
 fi
-echo "[laptop] RViz — Fixed Frame camera_init. '2D Goal Pose' = 항법 목표, 'Publish Point' = 요구조자 발견 위치"
-rviz2 -d "$HERE/laptop.rviz"
+echo "[laptop] RViz ($VIEW 화면, Fixed Frame $FF). '2D Goal Pose' = 항법 목표, 'Publish Point' = 요구조자 발견 위치"
+[ "$VIEW" = slam ] || echo "[laptop]   SLAM 을 나중에 켰으면 RViz 를 닫고 다시 열면 지도 화면으로 바뀝니다 (또는: laptop.sh <NX> slam)"
+rviz2 -d "$RVIZ"

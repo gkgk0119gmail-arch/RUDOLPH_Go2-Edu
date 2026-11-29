@@ -28,6 +28,7 @@ Unitree Go2 EDU Plus에 **Hesai PandarXT-16**(3D LiDAR)과 **Intel RealSense D43
 - 2026-11-27: 연구 전체 개요도와 노드별 설명 그림 추가 (아래).
 - 2026-11-27: 노트북 제어판 추가: NX 작업을 버튼으로 실행·정지하고, 단서를 채팅처럼 입력 ([tools/panel](tools/panel/README.md)).
 - 2026-11-27: 노트북 RViz 연결 (Zenoh 브리지 + SSH 터널): 와이파이로 지도·점군·D435i 깊이·Go2 머리 카메라 보기 ([tools/zenoh](tools/zenoh/README.md)).
+- 2026-11-28: 노트북 RViz 에 Hesai 원본 스캔 `/lidar_points` 추가, 센서만 켰을 때는 `hesai_lidar` 기준 화면을 자동으로 (Global Status 오류 해결).
 
 ### 연구 개요
 

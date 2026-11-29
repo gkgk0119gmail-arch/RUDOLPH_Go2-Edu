@@ -19,7 +19,8 @@
         publishers: [
           "^/tf$", "^/tf_static$",              // ★ 솎지 않는다 (여러 노드가 섞여 있어 특정 변환이 빠진다)
           "^/map_cloud$",                       // 누적 지도 (10 cm 복셀, transient local)
-          "^/cloud_registered_body$",           // 현재 스캔
+          "^/cloud_registered_body$",           // 현재 스캔 (SLAM 켰을 때)
+          "^/lidar_points$",                    // Hesai 원본 스캔 (센서만 켰을 때도 나옴, hesai_lidar 좌표, 장당 1.66 MB)
           "^/path$", "^/Odometry$",
           "^/camera/depth/image_rect_raw$",     // D435i 깊이 848x480 (장당 약 0.8 MB)
           "^/camera/color/image_raw$",          // 컬러 (--rs-sim 에서는 안 나온다)
@@ -33,6 +34,7 @@
       pub_max_frequencies: [
         "^/map_cloud$=0.2",
         "^/cloud_registered_body$=2",
+        "^/lidar_points$=1",
         "^/path$=1",
         "^/Odometry$=10",
         "^/camera/depth/image_rect_raw$=2",

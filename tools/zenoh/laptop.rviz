@@ -46,6 +46,18 @@ Visualization Manager:
       Color Transformer: FlatColor
       Color: 255; 255; 255
       Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Hesai 원본 스캔 (/lidar_points, 1 Hz)
+      Enabled: false
+      Topic:
+        Value: /lidar_points
+        Reliability Policy: Reliable
+        Depth: 2
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: FlatColor
+      Color: 120; 200; 255
+      Decay Time: 0
     - Class: rviz_default_plugins/Map
       Name: 수색 지도 (/rudolph/map)
       Enabled: true

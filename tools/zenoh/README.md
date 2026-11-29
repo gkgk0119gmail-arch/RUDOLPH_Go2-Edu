@@ -18,12 +18,23 @@ Go2 머리 카메라 (RTP/H264 멀티캐스트) ── front_cam_pub.py ── /
 - NX 브리지는 NX 안(127.0.0.1)에서만 듣고, 노트북은 SSH 터널로 들어옵니다 → SSH 키가 있는 노트북만 `/goal_pose` 를 보낼 수 있습니다.
 - 학교 와이파이를 아끼려고 큰 토픽은 브리지가 솎아 보냅니다 ([nx.json5](nx.json5) `pub_max_frequencies`).
 
-## 노트북에서 보이는 것 ([laptop.rviz](laptop.rviz), Fixed Frame `camera_init`)
+## 화면 두 가지 — `laptop.sh` 가 고른다
+
+| NX 상태 | 화면 | Fixed Frame | 스캔 |
+|---|---|---|---|
+| SLAM(FAST-LIO) 켜짐 | [laptop.rviz](laptop.rviz) (지도) | `camera_init` | `/cloud_registered_body` (+ 꺼 둔 Hesai 원본) |
+| 센서만 | [laptop_sensors.rviz](laptop_sensors.rviz) | `hesai_lidar` | Hesai 원본 `/lidar_points` |
+
+센서만 켜면 FAST-LIO 가 없어 `camera_init` 좌표가 없습니다. 그래서 지도 화면은 Global Status 오류에 스캔도 안 보였습니다 (2026-11-27 노트북).
+`laptop.sh` 가 NX 에 FAST-LIO 가 떠 있는지 보고 화면을 고릅니다. SLAM 을 나중에 켰으면 RViz 를 닫고 다시 여세요. 직접 고르기: `laptop.sh <NX> slam|sensors`.
+
+## 지도 화면에서 보이는 것 ([laptop.rviz](laptop.rviz), Fixed Frame `camera_init`)
 
 | 표시 | 토픽 | 노트북 도착 |
 |---|---|---|
 | 누적 지도 | `/map_cloud` | 5 초마다 |
 | 현재 스캔 | `/cloud_registered_body` (장당 1.3 MB) | 2 Hz |
+| Hesai 원본 스캔 | `/lidar_points` (장당 1.66 MB, NX 10 Hz) | 1 Hz (데스크톱 실측 15 초에 20 장) |
 | D435i 깊이 | `/camera/depth/image_rect_raw` (848x480) | 2 Hz |
 | **Go2 머리 카메라** | `/go2/front/image` (480x270 컬러) | 약 1.4 Hz |
 | 로봇 위치·지나온 길 | `/Odometry`, `/path`, `/tf` | 10 Hz, 1 Hz, 그대로 |

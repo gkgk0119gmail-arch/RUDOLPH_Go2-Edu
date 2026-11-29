@@ -1,0 +1,71 @@
+# 센서만 켰을 때 (SLAM/FAST-LIO 없음 → camera_init 이 없다). laptop.sh 가 FAST-LIO 가 꺼져 있으면 이 화면을 고른다.
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Help Height: 0
+  - Class: rviz_common/Tool Properties
+    Name: Tool Properties
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Background Color: 25; 25; 30
+    Fixed Frame: hesai_lidar
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 40
+      Color: 80; 80; 90
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Hesai 스캔 (/lidar_points, 1 Hz)
+      Enabled: true
+      Topic:
+        Value: /lidar_points
+        Reliability Policy: Reliable
+        Depth: 2
+      Style: Points
+      Size (Pixels): 2
+      Alpha: 1
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: false
+      Min Value: -1
+      Max Value: 2
+      Decay Time: 0
+    - Class: rviz_default_plugins/Image
+      Name: D435i 깊이 (2 Hz)
+      Enabled: true
+      Topic:
+        Value: /camera/depth/image_rect_raw
+        Reliability Policy: Reliable
+        Depth: 1
+      Normalize Range: false
+      Min Value: 0
+      Max Value: 5000
+    - Class: rviz_default_plugins/Image
+      Name: Go2 머리 카메라 (2 Hz)
+      Enabled: true
+      Topic:
+        Value: /go2/front/image
+        Reliability Policy: Reliable
+        Depth: 1
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 12
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Pitch: 0.8
+      Yaw: 3.6
+      Target Frame: hesai_lidar
+Window Geometry:
+  Width: 1600
+  Height: 950
