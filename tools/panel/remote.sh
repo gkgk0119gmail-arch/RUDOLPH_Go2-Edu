@@ -208,7 +208,8 @@ start)
         md="${3:-shadow}"; [[ "$md" =~ ^(shadow|live)$ ]] || { echo "✗ shadow|live: $md"; exit 1; }
         has fastlio_mapping || echo "⚠ SLAM(FAST-LIO)이 안 돌고 있습니다 — 수색은 지도가 생길 때까지 기다립니다"
         f=""; [ "$md" = live ] && f="--live"
-        parser_up
+        # 4번째 인자 noparser: 단서 없는 자율탐사 — 해석기(GPU ~5 GB)를 띄우지 않는다 (걷는 중 GPU 부하 미검증)
+        [ "${4:-}" = noparser ] || parser_up
         run_in_tmux search "source env.sh; cd deploy; nice -n 5 python3 rudolph_search.py $f" ;;
     esac
     ;;

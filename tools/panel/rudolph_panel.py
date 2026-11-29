@@ -264,6 +264,7 @@ class Panel(QMainWindow):
         self.search_mode = QComboBox()
         self.search_mode.addItem("SHADOW (rviz 만)", "shadow")
         self.search_mode.addItem("LIVE (항법이 걸어감)", "live")
+        self.search_mode.addItem("자율탐사 (LIVE, 단서 해석기 안 띄움)", "explore")
         h.addWidget(self.search_mode)
         btn(h, "시작", self.search_start)
         btn(h, "정지", lambda: self.cmd(["stop", "search"]))
@@ -410,6 +411,12 @@ class Panel(QMainWindow):
 
     def search_start(self):
         md = self.search_mode.currentData()
+        if md == "explore":
+            if self.ask("자율탐사", "단서 없이 프론티어(아는 곳과 모르는 곳의 경계)를 스스로 골라 /goal_pose 를 냅니다.\n"
+                        "항법(수색 목표 ✓, 경로 계획 ✓)이 돌고 있으면 로봇이 걸어갑니다.\n"
+                        "끝낼 때: 항법 정지 → 앉히고 종료. 비상 정지 L2+B."):
+                self.cmd(["start", "search", "live", "noparser"])
+            return
         if md == "live" and not self.ask("수색 LIVE", "수색이 /goal_pose 를 냅니다. 항법이 돌고 있으면 로봇이 그쪽으로 걸어갑니다."):
             return
         self.cmd(["start", "search", md])
