@@ -184,8 +184,8 @@ class TerrainMap(ClearanceGrid):
         self.add_pose(x, y, z, yaw, floor_z)
 
     # ------------------------------------------------------------------------------------------- loop closure
-    def maybe_rebuild(self, poses, trail_poses=()):
-        """poses: {k: (x, y, z, yaw)} optimized keyframe poses now. If any stored keyframe moved (> 5 cm / 0.6 deg),
+    def maybe_rebuild(self, poses, trail_poses=(), tol_m=0.10, tol_rad=0.026):
+        """poses: {k: (x, y, z, yaw)} optimized keyframe poses now. If any stored keyframe moved (> 10 cm / 1.5 deg),
         rebuild the whole grid at the new poses. trail_poses: (x, y, z, yaw[, floor_z]) for the floor and the trail.
         Returns True when rebuilt."""
         moved = False
@@ -194,8 +194,8 @@ class TerrainMap(ClearanceGrid):
             if p is None:
                 continue
             q = e["pose"]
-            if math.hypot(p[0] - q[0], p[1] - q[1]) > 0.05 or abs(p[2] - q[2]) > 0.05 or \
-                    abs(math.remainder(p[3] - q[3], 2 * math.pi)) > 0.01:
+            if math.hypot(p[0] - q[0], p[1] - q[1]) > tol_m or abs(p[2] - q[2]) > tol_m or \
+                    abs(math.remainder(p[3] - q[3], 2 * math.pi)) > tol_rad:
                 moved = True
                 break
         if not moved:
