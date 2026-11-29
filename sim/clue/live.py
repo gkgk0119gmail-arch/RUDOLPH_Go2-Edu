@@ -348,7 +348,7 @@ class LiveSearch(Search):
         finally:
             self.known = k
 
-    def next_goal(self, tour=False, turn_s=6.0, max_clusters=10, cluster_m=2.0):
+    def next_goal(self, tour=False, turn_s=6.0, max_clusters=10, cluster_m=2.0, exclude=()):
         """-> (goal cell or None, travel-time map). None when nothing reachable is left unsearched.
         tour=True: instead of the single best candidate, the first stop of an open tour through frontier clusters
         that minimises sum(E_k x arrival time_k) + a turn cost on the first leg (turn_s x angle to the heading)."""
@@ -372,7 +372,8 @@ class LiveSearch(Search):
             self._wkey = None
             g = self.choose(d)
             if tour and g is not None:
-                g = self._tour(d, turn_s, max_clusters, cluster_m)
+                ex = [(r - y0, c - x0) for r, c in exclude]
+                g = self._tour(d, turn_s, max_clusters, cluster_m, ex)
         finally:
             self.known, self.plan_map, self.searched, self.nodet, self.fixed, self.pos = full
         dd = np.full(self.known.shape, np.inf)
@@ -384,7 +385,7 @@ class LiveSearch(Search):
         self.last_scores = ([], [], [], [])
         return (None if g is None else (int(g[0]) + y0, int(g[1]) + x0)), dd
 
-    def _tour(self, d, turn_s, max_clusters, cluster_m):
+    def _tour(self, d, turn_s, max_clusters, cluster_m, exclude=()):
         """Frontier tour on the current (windowed) arrays; uses choose()'s candidates (tg), expected finds E and
         travel times C. Clusters: candidates within cluster_m merge (E summed). 2026-11-29 sim on 30 buildings:
         greedy + re-plan every 1 m -> 47 turn-backs, 424 m; this tour re-planned every 1 m -> 3.7 turn-backs, 157 m,
@@ -392,6 +393,10 @@ class LiveSearch(Search):
         tg, _S, E, C = self.last_scores
         if len(tg) == 0:
             return None
+        if exclude:      # goals the robot stood at without resolving them (real robot: no spin on arrival)
+            keep = [i for i, p in enumerate(tg) if min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in exclude) > 3]
+            if keep:
+                tg, _S, E, C = [tg[i] for i in keep], np.asarray(_S)[keep], np.asarray(E)[keep], np.asarray(C)[keep]
         cl = []
         for i in np.argsort(C):
             p = tg[i]

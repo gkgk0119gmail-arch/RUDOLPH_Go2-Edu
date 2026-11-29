@@ -64,6 +64,7 @@ ap.add_argument("--policy", choices=("tour", "greedy"), default="tour",
                 help="tour: first stop of an open tour through frontier clusters (sum E x arrival time + turn cost), "
                      "re-planned every --decide s; greedy: GoalPolicy (kappa / direction / commitment)")
 ap.add_argument("--turn_s", type=float, default=6.0, help="tour: seconds per radian of turning on the first leg")
+ap.add_argument("--stuck_s", type=float, default=30.0, help="skip a reached-but-unresolved goal cell this long [s]")
 ap.add_argument("--kappa", type=float, default=2.0)
 ap.add_argument("--w_dir", type=float, default=0.6)
 ap.add_argument("--switch", type=float, default=1.5)
@@ -425,7 +426,15 @@ def cycle():
         S["decide_t"] = time.time()
         S["clue_event"] = False
         tour = args.policy == "tour"
-        tgt, _ = s.next_goal(tour=tour, turn_s=args.turn_s)
+        now = time.time()
+        S["stuck"] = [(c, u) for c, u in S.get("stuck", []) if u > now]
+        tgt, _ = s.next_goal(tour=tour, turn_s=args.turn_s, exclude=[c for c, _ in S["stuck"]])
+        if tour and reached and tgt is not None and goal is not None and math.hypot(*np.subtract(g.world(*tgt), goal)) < 0.6:
+            # 11-29 20:33: the same cell next to the robot was re-sent every 0.5 s (216 goals, 2 distinct): the robot
+            # is there, but the camera never faced the unsearched cells beside / behind it -> skip it for a while
+            S["stuck"].append((tuple(int(v) for v in g.cell(*goal)), now + args.stuck_s))
+            tgt, _ = s.next_goal(tour=tour, turn_s=args.turn_s, exclude=[c for c, _ in S["stuck"]])
+            status("goal reached but its area is still unseen from here: skipped for %.0f s" % args.stuck_s)
         S["dirty"] = False
         if tgt is not None:
             if tour:

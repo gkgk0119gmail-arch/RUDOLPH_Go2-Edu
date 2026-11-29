@@ -30,9 +30,10 @@ from clue.search2d import CELL, LIMIT_S, OCC, Search, make_building  # noqa: E40
 
 
 class Policy(Search):
-    def __init__(self, b, mode, replan_m, **kw):
+    def __init__(self, b, mode, replan_m, spin=True, min_goal_s=0.0, **kw):
         super().__init__(b, **kw)
         self.mode, self.replan_cells = mode, int(round(replan_m / CELL))
+        self.spin, self.min_goal_s = spin, min_goal_s       # the real robot does not spin on arrival
         self.n_goals, self.tour, self.cur = 0, [], None
 
     # ---- goal choice
@@ -64,7 +65,9 @@ class Policy(Search):
                     break
             else:
                 cl.append(dict(rep=i, area=G[i]))
-        cl = [c for c in cl if c["area"] > 0][:25]
+        cl = [c for c in cl if c["area"] > 0]
+        far = [c for c in cl if d[tg[c["rep"]]] >= self.min_goal_s]
+        cl = (far or cl)[:25]
         if not cl:
             return None
         reps = [tg[c["rep"]] for c in cl]
@@ -131,8 +134,11 @@ class Policy(Search):
                 self.sense()
                 if self.known[cells[-1]] == OCC or sum(f is not None for f in self.found) > n0 or i >= limit:
                     return
-        self.t += S2.SPIN_S
-        self.sense(spin=True)
+        if self.spin:
+            self.t += S2.SPIN_S
+            self.sense(spin=True)
+        else:
+            self.sense()
 
     def run(self):
         last = None
@@ -159,6 +165,8 @@ POLICIES = {
     "E tour": dict(mode="tour", replan_m=1.0),
     "F rate-event": dict(mode="rate_event", replan_m=1.0, kappa=1.0),
     "G tour-1m": dict(mode="tour_1m", replan_m=1.0),
+    "H tour-1m nospin": dict(mode="tour_1m", replan_m=1.0, spin=False),
+    "I tour-1m nospin min1.5m": dict(mode="tour_1m", replan_m=1.0, spin=False, min_goal_s=3.0),
 }
 
 
@@ -167,7 +175,7 @@ def job(args):
     b = make_building(seed)
     p = dict(POLICIES[name])
     mode, rm, kappa = p.pop("mode"), p.pop("replan_m"), p.pop("kappa", 1.0)
-    s = Policy(b, mode, rm, beta=0.0, seed=seed, kappa=kappa, early_exit=True)
+    s = Policy(b, mode, rm, beta=0.0, seed=seed, kappa=kappa, early_exit=True, **p)
     r = s.run()
     curve_t = lambda T: sum(1 for x in s.found if x is not None and x <= T)  # noqa: E731
     return name, seed, dict(found300=curve_t(300), found600=curve_t(600), n=len(b.victims), t_all=r["t_all"],
