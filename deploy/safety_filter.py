@@ -14,8 +14,9 @@ robot's own path, which is why replaying a saved PCD is no test of this filter).
 to the body; 5 s at 0.5 m/s still remembers them from 2.5 m away. No "trajectory = free" rule here (a person may stand
 on the old path). Floor = body z - 0.042 (IMU above base) - the low policy's own height estimate (/hipan/debug est[3]; 0.30 in HOLD).
 Map tilt: FAST-LIO's world frame is the IMU attitude at SLAM start (started lying: 2026-11-29 the map was ~4 deg off
-gravity, the floor 0.2 m off at 3 m and every sector "blocked"). Points and poses are levelled with C = R_true R_lio^T,
-R_true = the robot IMU's roll / pitch (gravity) with LIO's yaw, averaged while standing (HOLD) only.
+gravity, the floor 0.2 m off at 3 m and every sector "blocked") and it drifts while walking (2.5 deg in 40 s). So no
+map z is used: each scan goes back to the body frame with its own LIO pose and is levelled with the robot IMU's roll /
+pitch at that moment; heights are above the floor (IMU 0.042 + policy height estimate). Only LIO x, y, yaw are used.
 
 Output /hipan/safety (Float32MultiArray) = [scale(16), hcap(16), hcap_here]: sector i = body-frame direction
 2 pi i / 16 (0 = forward, counter-clockwise). The C++ node applies it with -p safety:=shadow|on.
@@ -211,7 +212,9 @@ def main():
 
     rclpy.init()
     node = rclpy.create_node("hipan_safety")
-    st = dict(pose=None, grid=None, h=None, applied=None, mem=None, rp=None, C=np.eye(3), nC=0)
+    from collections import deque
+
+    st = dict(pose=None, grid=None, applied=None, mem=None, odom=deque(maxlen=20), dbg=deque(maxlen=100), tilt=0.0)
     log = {k: [] for k in ("t", "pose", "scale", "hcap", "here", "ms", "applied")}
 
     def on_dbg(m):
@@ -220,41 +223,55 @@ def main():
         if len(d) < 13:
             return
         state = int(d[0])
-        st["h"] = float(d[9]) if d[9] > 0.05 else (H_HOLD if state == 2 else None)
-        # IMU roll / pitch (gravity) only while standing still (HOLD): walking, the 50 Hz IMU and the 10 Hz LIO pose
-        # are out of phase and the estimate ran off to 4-5 deg on a level map (2026-11-29 second drive)
-        st["rp"] = (float(d[11]), float(d[12])) if state == 2 else None
+        if state not in (2, 3):            # lying / ramping: no floor reference
+            return
+        h = float(d[9]) if d[9] > 0.05 else H_HOLD
+        st["dbg"].append((time.time(), float(d[11]), float(d[12]), h))
 
     def on_odom(m):
         p, q = m.pose.pose.position, m.pose.pose.orientation
         R = quat_mat(q.x, q.y, q.z, q.w)
-        if st["rp"] is not None:  # map tilt: LIO attitude vs the robot's gravity-referenced IMU roll / pitch
-            yaw_l = math.atan2(R[1, 0], R[0, 0])
-            C = rpy_mat(st["rp"][0], st["rp"][1], yaw_l) @ R.T
-            k = min(st["nC"], 200)
-            st["C"] = orthonormal((k * st["C"] + C) / (k + 1))   # running mean: the tilt is fixed at SLAM start
-            st["nC"] += 1
-        C = st["C"]
-        x, y, z = C @ np.array([p.x, p.y, p.z])
-        Rl = C @ R
-        yaw = math.atan2(Rl[1, 0], Rl[0, 0])
+        yaw = math.atan2(R[1, 0], R[0, 0])
+        stamp = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+        st["odom"].append((stamp, time.time(), np.array([p.x, p.y, p.z]), R))
         if st["grid"] is None:
-            st["grid"] = ClearanceGrid(size_m=args.map_size, res=0.1, center_xy=(x, y), min_scans=3, use_trail=False)
-        st["pose"] = (x, y, z, yaw)
-        st["grid"].add_pose(x, y, z, yaw, None if st["h"] is None else z - IMU_Z - st["h"])
+            st["grid"] = ClearanceGrid(size_m=args.map_size, res=0.1, center_xy=(p.x, p.y), floor_z=0.0, min_scans=3,
+                                       use_trail=False)
+        st["pose"] = (p.x, p.y, 0.0, yaw)
 
     def on_cloud(m):
-        if st["grid"] is None or st["pose"] is None:
+        """Each scan back into the body frame with its own LIO pose, then levelled with the robot IMU's roll / pitch
+        (gravity) at that moment and lifted by IMU_Z + the policy's height estimate: z = height above the floor.
+        LIO's own tilt (4-5 deg at SLAM start lying, and it drifted 2.5 deg in 40 s of walking on 11-29) cancels."""
+        if st["grid"] is None or not st["odom"] or not st["dbg"]:
             return
+        stamp = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+        od = min(st["odom"], key=lambda o: abs(o[0] - stamp))
+        if abs(od[0] - stamp) > 0.06:
+            return
+        tr = od[1] - 0.03                                   # IMU sample nearest the scan (LIO publishes ~30 ms late)
+        dbg = min(st["dbg"], key=lambda d: abs(d[0] - tr))
+        if abs(dbg[0] - tr) > 0.1:
+            return
+        t, R = od[2], od[3]
         off = {f.name: f.offset for f in m.fields}
         dt = np.dtype({"names": ["x", "y", "z"], "formats": ["<f4"] * 3,
                        "offsets": [off["x"], off["y"], off["z"]], "itemsize": m.point_step})
         a = np.frombuffer(bytes(m.data), dt, count=m.width * m.height)
-        xyz = np.stack([a["x"], a["y"], a["z"]], 1) @ st["C"].T   # levelled (map tilt removed)
+        xyz = np.stack([a["x"], a["y"], a["z"]], 1).astype(np.float64)
+        xyz = xyz[np.isfinite(xyz).all(1)]
+        yaw = math.atan2(R[1, 0], R[0, 0])
+        Rt = rpy_mat(dbg[1], dbg[2], yaw)                      # true attitude, LIO heading
+        pb = (xyz - t) @ R                                     # body frame
+        pw = pb @ Rt.T
+        pw[:, 0] += t[0]
+        pw[:, 1] += t[1]
+        pw[:, 2] += IMU_Z + dbg[3]                             # height above the floor
+        st["tilt"] = math.degrees(math.acos(max(-1.0, min(1.0, float((Rt @ R.T)[2, 2])))))
         if st["mem"] is None:
             st["mem"] = ShortMemory(st["grid"], args.memory_s)
-        keys = st["grid"].add_scan(xyz[np.isfinite(xyz).all(1)], sensor_xy=st["pose"][:2])
-        st["mem"].add(keys, time.time(), st["pose"][:2])
+        keys = st["grid"].add_scan(pw, sensor_xy=(t[0], t[1]))
+        st["mem"].add(keys, time.time(), (t[0], t[1]))
 
     def on_applied(m):
         st["applied"] = list(m.data)
@@ -287,7 +304,7 @@ def main():
             if now - t_print > 1.0:
                 t_print = now
                 blk = [i for i in range(S_SECT) if sc[i] < 1]
-                tilt = math.degrees(math.acos(max(-1.0, min(1.0, st["C"][2, 2]))))
+                tilt = st["tilt"]
                 msg = "sectors limited %s  hcap fwd %.2f here %.2f  %.0f ms  map tilt %.1f deg" % (blk or "-", min(hc[0], 9), here, ms, tilt)
                 if ap_ is not None:
                     msg += "  | node mode %d raw v %.2f %.2f h %.2f -> v %.2f %.2f h %.2f  (would act %d ticks)" % (
