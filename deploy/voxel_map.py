@@ -394,7 +394,7 @@ class Layer:
     """Supports, classes and the motion graph of a coarse state volume (see the module docstring)."""
 
     def __init__(self, st, org, zres, trail=(), cres=0.2, h_up=0.18, h_down=0.18, max_slope_deg=40.0, step_ignore=0.20,
-                 fill_reach=5, n_levels=4, pending_frac=0.6, v_stand=0.6, v_slow=0.3, boundary_w=1.5,
+                 fill_reach=5, n_levels=6, pending_frac=0.6, v_stand=0.6, v_slow=0.3, boundary_w=1.5,
                  boundary_l=0.25):
         from scipy.sparse import coo_matrix
 
@@ -638,19 +638,29 @@ class Layer:
         hi = k0 + int(round(0.55 / self.zres))
         if a >= b or c >= d or k0 < 8 or k0 + 1 >= Z:
             return none
-        near = sup[a:b, c:d, k0 + 1:hi].sum((0, 1))
-        top = np.flatnonzero(near >= 3)                               # the highest step edge, not a stray voxel
+        o8 = np.cumsum(np.pad(occ[a:b, c:d], ((0, 0), (0, 0), (1, 9))), 2, dtype=np.int32)
+        open_ = (o8[:, :, 9:] - o8[:, :, 1:-8])[:, :, :Z] == 0        # nothing in the 8 voxels above
+        near = (sup[a:b, c:d] & open_)[:, :, k0 + 1:hi].sum((0, 1))
+        top = np.flatnonzero(near >= 3)                               # the highest step edge, not a stray voxel or a rail
         if len(top) == 0:
             return none
         k = k0 + 1 + int(top[-1])
         w = (slice(a, b), slice(c, d))
         slab = occ[w][:, :, k - 7:k + 1].any(2)
         clear = ~occ[w][:, :, k + 3:k + 12].any(2)
-        through = free[w][:, :, k - 3:k + 1].any(2)
+        through = free[w][:, :, k - 3:k].any(2)
         have = sup[w][:, :, k - 1:k + 2].any(2)
-        m = np.argwhere(slab & clear & ~through & ~have) + [a, c]
+        new = slab & clear & ~through & ~have
+        f = np.pad(new | (have & clear), 2)                           # the joint of stair and slab is in their shadow:
+        cc = (slice(2, -2), slice(2, -2))                             # a gap of one or two cells between floor is floor
+        w1, e1 = f[1:-3, 2:-2] | f[:-4, 2:-2], f[3:-1, 2:-2] | f[4:, 2:-2]
+        s1, n1 = f[2:-2, 1:-3] | f[2:-2, :-4], f[2:-2, 3:-1] | f[2:-2, 4:]
+        new |= ~f[cc] & clear & ~through & ~have & ((w1 & e1) | (s1 & n1))
+        m = np.argwhere(new) + [a, c]
+        for q in range(1, 8):
+            inf[m[:, 0], m[:, 1], k - q] = False                      # one floor per column here
         inf[m[:, 0], m[:, 1], k] = True
-        e = np.argwhere(slab & clear) + [a, c]
+        e = np.argwhere((slab & clear) | new) + [a, c]
         return e[:, 0] * Y + e[:, 1]
 
     # ------------------------------------------------------------------------------------------------ helpers
