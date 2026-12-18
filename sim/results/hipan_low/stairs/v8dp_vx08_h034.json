@@ -1,0 +1,482 @@
+{
+ "ckpt": "logs/rsl_rl/hipan_low/2026-12-19_01-42-09_teacher_v8d/model_21190.pt",
+ "student": "weights/go2_hipan_low_student_v8dp.pt",
+ "contact": "rl_weak",
+ "delay_ms": 20,
+ "vx": 0.8,
+ "clean_map": false,
+ "seconds": 30.0,
+ "fast_s": 14.0,
+ "rows": [
+  {
+   "case": "stairs_down_0.10_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 0.844,
+   "fell": 0.0,
+   "progress_m": 3.7,
+   "stumbles": 3.34,
+   "leg_hits": 4.45,
+   "t_goal_s": 10.31,
+   "height_err": 0.0245
+  },
+  {
+   "case": "stairs_up_0.10_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.953,
+   "success_fast": 0.953,
+   "fell": 0.047,
+   "progress_m": 3.56,
+   "stumbles": 3.55,
+   "leg_hits": 0.5,
+   "t_goal_s": 5.26,
+   "height_err": 0.0228
+  },
+  {
+   "case": "stairs_down_0.12_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 0.562,
+   "fell": 0.0,
+   "progress_m": 3.7,
+   "stumbles": 5.22,
+   "leg_hits": 5.38,
+   "t_goal_s": 13.67,
+   "height_err": 0.0272
+  },
+  {
+   "case": "stairs_up_0.12_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.953,
+   "success_fast": 0.953,
+   "fell": 0.047,
+   "progress_m": 3.56,
+   "stumbles": 3.66,
+   "leg_hits": 0.56,
+   "t_goal_s": 5.68,
+   "height_err": 0.0238
+  },
+  {
+   "case": "stairs_down_0.14_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.984,
+   "success_fast": 0.266,
+   "fell": 0.016,
+   "progress_m": 3.67,
+   "stumbles": 5.56,
+   "leg_hits": 6.62,
+   "t_goal_s": 16.97,
+   "height_err": 0.0304
+  },
+  {
+   "case": "stairs_up_0.14_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.844,
+   "success_fast": 0.844,
+   "fell": 0.156,
+   "progress_m": 3.32,
+   "stumbles": 3.5,
+   "leg_hits": 1.12,
+   "t_goal_s": 6.35,
+   "height_err": 0.0242
+  },
+  {
+   "case": "stairs_down_0.16_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.953,
+   "success_fast": 0.141,
+   "fell": 0.016,
+   "progress_m": 3.65,
+   "stumbles": 7.34,
+   "leg_hits": 8.34,
+   "t_goal_s": 19.85,
+   "height_err": 0.0333
+  },
+  {
+   "case": "stairs_up_0.16_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.828,
+   "success_fast": 0.812,
+   "fell": 0.172,
+   "progress_m": 3.15,
+   "stumbles": 4.19,
+   "leg_hits": 1.7,
+   "t_goal_s": 7.61,
+   "height_err": 0.0279
+  },
+  {
+   "case": "stairs_down_0.16_0.26",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.781,
+   "success_fast": 0.047,
+   "fell": 0.094,
+   "progress_m": 3.46,
+   "stumbles": 9.05,
+   "leg_hits": 7.53,
+   "t_goal_s": 22.21,
+   "height_err": 0.0397
+  },
+  {
+   "case": "stairs_up_0.16_0.26",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.688,
+   "success_fast": 0.656,
+   "fell": 0.312,
+   "progress_m": 3.09,
+   "stumbles": 5.34,
+   "leg_hits": 1.86,
+   "t_goal_s": 8.55,
+   "height_err": 0.0282
+  },
+  {
+   "case": "stairs_down_0.18_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.641,
+   "success_fast": 0.109,
+   "fell": 0.078,
+   "progress_m": 3.5,
+   "stumbles": 8.64,
+   "leg_hits": 9.0,
+   "t_goal_s": 21.05,
+   "height_err": 0.0387
+  },
+  {
+   "case": "stairs_up_0.18_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.641,
+   "success_fast": 0.594,
+   "fell": 0.359,
+   "progress_m": 2.87,
+   "stumbles": 4.59,
+   "leg_hits": 3.12,
+   "t_goal_s": 8.56,
+   "height_err": 0.03
+  },
+  {
+   "case": "stairs_down_0.18_0.26",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.516,
+   "success_fast": 0.078,
+   "fell": 0.219,
+   "progress_m": 3.31,
+   "stumbles": 9.25,
+   "leg_hits": 9.52,
+   "t_goal_s": 20.89,
+   "height_err": 0.0437
+  },
+  {
+   "case": "stairs_up_0.18_0.26",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.359,
+   "success_fast": 0.281,
+   "fell": 0.641,
+   "progress_m": 2.19,
+   "stumbles": 7.14,
+   "leg_hits": 4.09,
+   "t_goal_s": 11.58,
+   "height_err": 0.0345
+  },
+  {
+   "case": "stairs_down_0.20_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.484,
+   "success_fast": 0.062,
+   "fell": 0.234,
+   "progress_m": 3.22,
+   "stumbles": 11.23,
+   "leg_hits": 12.08,
+   "t_goal_s": 22.7,
+   "height_err": 0.043
+  },
+  {
+   "case": "stairs_up_0.20_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.25,
+   "success_fast": 0.219,
+   "fell": 0.734,
+   "progress_m": 1.82,
+   "stumbles": 5.48,
+   "leg_hits": 3.97,
+   "t_goal_s": 10.05,
+   "height_err": 0.0343
+  },
+  {
+   "case": "ramp_down_10",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 1.0,
+   "fell": 0.0,
+   "progress_m": 3.71,
+   "stumbles": 0.0,
+   "leg_hits": 0.14,
+   "t_goal_s": 5.03,
+   "height_err": 0.0147
+  },
+  {
+   "case": "ramp_up_10",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 1.0,
+   "fell": 0.0,
+   "progress_m": 3.71,
+   "stumbles": 0.0,
+   "leg_hits": 0.17,
+   "t_goal_s": 5.08,
+   "height_err": 0.0171
+  },
+  {
+   "case": "ramp_down_15",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 1.0,
+   "fell": 0.0,
+   "progress_m": 3.71,
+   "stumbles": 0.0,
+   "leg_hits": 0.08,
+   "t_goal_s": 5.6,
+   "height_err": 0.0192
+  },
+  {
+   "case": "ramp_up_15",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 1.0,
+   "fell": 0.0,
+   "progress_m": 3.71,
+   "stumbles": 0.0,
+   "leg_hits": 0.33,
+   "t_goal_s": 5.18,
+   "height_err": 0.0206
+  },
+  {
+   "case": "ramp_down_20",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 1.0,
+   "fell": 0.0,
+   "progress_m": 3.7,
+   "stumbles": 0.0,
+   "leg_hits": 0.12,
+   "t_goal_s": 7.41,
+   "height_err": 0.0222
+  },
+  {
+   "case": "ramp_up_20",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 1.0,
+   "success_fast": 1.0,
+   "fell": 0.0,
+   "progress_m": 3.71,
+   "stumbles": 0.0,
+   "leg_hits": 0.48,
+   "t_goal_s": 5.57,
+   "height_err": 0.0217
+  },
+  {
+   "case": "ramp_down_25",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.984,
+   "success_fast": 0.984,
+   "fell": 0.016,
+   "progress_m": 3.68,
+   "stumbles": 0.0,
+   "leg_hits": 0.55,
+   "t_goal_s": 8.71,
+   "height_err": 0.0262
+  },
+  {
+   "case": "ramp_up_25",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.922,
+   "success_fast": 0.891,
+   "fell": 0.062,
+   "progress_m": 3.59,
+   "stumbles": 0.0,
+   "leg_hits": 1.3,
+   "t_goal_s": 7.17,
+   "height_err": 0.0226
+  },
+  {
+   "case": "ramp_down_30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.766,
+   "success_fast": 0.75,
+   "fell": 0.234,
+   "progress_m": 3.3,
+   "stumbles": 1.8,
+   "leg_hits": 3.23,
+   "t_goal_s": 8.73,
+   "height_err": 0.0348
+  },
+  {
+   "case": "ramp_up_30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.188,
+   "success_fast": 0.062,
+   "fell": 0.625,
+   "progress_m": 2.19,
+   "stumbles": 0.7,
+   "leg_hits": 5.67,
+   "t_goal_s": 16.92,
+   "height_err": 0.0272
+  }
+ ],
+ "summary": {
+  "stairs_down_0.10_0.30": [
+   1.0,
+   0.0,
+   0.844
+  ],
+  "stairs_up_0.10_0.30": [
+   0.953,
+   0.047,
+   0.953
+  ],
+  "stairs_down_0.12_0.30": [
+   1.0,
+   0.0,
+   0.562
+  ],
+  "stairs_up_0.12_0.30": [
+   0.953,
+   0.047,
+   0.953
+  ],
+  "stairs_down_0.14_0.30": [
+   0.984,
+   0.016,
+   0.266
+  ],
+  "stairs_up_0.14_0.30": [
+   0.844,
+   0.156,
+   0.844
+  ],
+  "stairs_down_0.16_0.30": [
+   0.953,
+   0.016,
+   0.141
+  ],
+  "stairs_up_0.16_0.30": [
+   0.828,
+   0.172,
+   0.812
+  ],
+  "stairs_down_0.16_0.26": [
+   0.781,
+   0.094,
+   0.047
+  ],
+  "stairs_up_0.16_0.26": [
+   0.688,
+   0.312,
+   0.656
+  ],
+  "stairs_down_0.18_0.30": [
+   0.641,
+   0.078,
+   0.109
+  ],
+  "stairs_up_0.18_0.30": [
+   0.641,
+   0.359,
+   0.594
+  ],
+  "stairs_down_0.18_0.26": [
+   0.516,
+   0.219,
+   0.078
+  ],
+  "stairs_up_0.18_0.26": [
+   0.359,
+   0.641,
+   0.281
+  ],
+  "stairs_down_0.20_0.30": [
+   0.484,
+   0.234,
+   0.062
+  ],
+  "stairs_up_0.20_0.30": [
+   0.25,
+   0.734,
+   0.219
+  ],
+  "ramp_down_10": [
+   1.0,
+   0.0,
+   1.0
+  ],
+  "ramp_up_10": [
+   1.0,
+   0.0,
+   1.0
+  ],
+  "ramp_down_15": [
+   1.0,
+   0.0,
+   1.0
+  ],
+  "ramp_up_15": [
+   1.0,
+   0.0,
+   1.0
+  ],
+  "ramp_down_20": [
+   1.0,
+   0.0,
+   1.0
+  ],
+  "ramp_up_20": [
+   1.0,
+   0.0,
+   1.0
+  ],
+  "ramp_down_25": [
+   0.984,
+   0.016,
+   0.984
+  ],
+  "ramp_up_25": [
+   0.922,
+   0.062,
+   0.891
+  ],
+  "ramp_down_30": [
+   0.766,
+   0.234,
+   0.75
+  ],
+  "ramp_up_30": [
+   0.188,
+   0.625,
+   0.062
+  ]
+ }
+}
