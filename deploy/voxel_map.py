@@ -387,13 +387,14 @@ class VoxelMap:
 
     def layer(self, **kw):
         st, org = self.coarse_dense()
-        return Layer(st, org, self.zres, self.trail, **kw)
+        return Layer(st, org, self.zres, self.trail, fine=self.fine_state, **kw)
 
 
 class Layer:
     """Supports, classes and the motion graph of a coarse state volume (see the module docstring)."""
 
-    def __init__(self, st, org, zres, trail=(), cres=0.2, h_up=0.18, h_down=0.18, max_slope_deg=40.0, step_ignore=0.20,
+    def __init__(self, st, org, zres, trail=(), fine=None, cres=0.2,
+                 h_up=0.18, h_down=0.18, max_slope_deg=40.0, step_ignore=0.20,
                  fill_reach=5, n_levels=6, pending_frac=0.6, v_stand=0.6, v_slow=0.3, boundary_w=1.5,
                  boundary_l=0.25):
         from scipy.sparse import coo_matrix
@@ -528,6 +529,7 @@ class Layer:
             near = ((zi[:, a, b] >= 0) & (np.abs(zi[:, a, b] - zz[None, :]) <= tol)).any(0)
             # an obstacle the body cannot pass under keeps the robot in; one overhead does not
             rim |= ~near & ~(nxt[a, b, np.minimum(zz + 1, Z - 1)] <= zz + int(GAP_CROUCH / zres))
+        rim |= self._side_face(zz, ii, jj, fine)
         cls[((cls == FREE) | (cls == CREEP)) & rim & ~trail_here] = RIM
         cls[((cls == FREE) | (cls == CREEP) | (cls == RIM)) & (ufrac > pending_frac) & ~trail_here & ~on_patch] = PENDING
         cls[trail_here & (cls == PENDING)] = FREE
@@ -599,6 +601,53 @@ class Layer:
         w = wts * 0.5 * (pen[rows] + pen[cols]) if N else wts
         self.G = coo_matrix((w, (rows, cols)), shape=(N, N)).tocsr()
         self.edge_ok = okn
+
+    def _side_face(self, zz, ii, jj, fine=None, span=0.40):
+        """Points on the side of a stair or a stage spill into the next column and look like a step half way down: a
+        0.33 m drop turned into two small steps (one fall in the sim). Not a place to stand: a support without any
+        4-neighbour at its own height (a tread has one across the stair), or one between a higher and a lower
+        neighbour more than span apart (two 0.17 m risers + rounding). Where the two are 0.25 m to span apart, the 0.1 m
+        voxels decide: a tread is at least two of them deep, the smear of a face only one."""
+        X, Y, _ = self.shape
+        big = 10 ** 6
+
+        def nb(dx, dy):                                               # height of the nearest support there, relative
+            a, b = np.clip(ii + dx, 0, X - 1), np.clip(jj + dy, 0, Y - 1)
+            q = np.where(self.zi[:, a, b] >= 0, self.zi[:, a, b] - zz[None], big)
+            return q[np.abs(q).argmin(0), np.arange(len(zz))]
+        n = {k: nb(*k) for k in ((1, 0), (-1, 0), (0, 1), (0, -1))}
+        bad = np.min([np.abs(v) for v in n.values()], 0) > 1
+        lim, far = span / self.zres + 1e-6, 0.6 / self.zres
+        for p, q in (((1, 0), (-1, 0)), ((0, 1), (0, -1))):
+            u, v = n[p], n[q]
+            ok = (np.abs(u) < far) & (np.abs(v) < far)
+            ok &= u * v < 0
+            bad |= ok & (np.abs(u - v) > lim)
+            if fine is None:
+                continue
+            t = np.flatnonzero(ok & ~bad & (np.abs(u - v) * self.zres > 0.25 - 1e-6) &
+                               (np.minimum(np.abs(u), np.abs(v)) > 1))
+            if len(t) == 0:
+                continue
+            # fine cells -1 .. 2 along the axis (own column: 0, 1), both rows across; surface = occupied at this height
+            # and nothing 0.10-0.15 m above it; in the higher neighbour also SEEN empty 0.10 m above (else it may be the
+            # face of a higher surface whose top has not been hit there)
+            along = np.arange(-1, 3)
+            surf = np.zeros((len(t), 4), bool)
+            x0, y0, z0 = 2 * (ii[t] + self.org[0]), 2 * (jj[t] + self.org[1]), zz[t] + self.org[2]
+            for row in (0, 1):
+                fx = x0[:, None] + (along if p[0] else row)
+                fy = y0[:, None] + (row if p[0] else along)
+                fx, fy = np.broadcast_to(fx, surf.shape), np.broadcast_to(fy, surf.shape)
+                f = np.stack([fine(np.stack([fx, fy, np.broadcast_to((z0 + dz)[:, None], surf.shape)], -1))
+                              for dz in range(-1, 4)]).reshape(5, len(t), 4)
+                on = (f[:3] == 2).any(0) & ~(f[3:] == 2).any(0)
+                hi = np.where(u[t] > 0, 3, 0)                         # the fine cell that lies in the higher column
+                q = np.arange(len(t))
+                on[q, hi] &= (f[3, q, hi] == 1) & (f[2, q, hi] != 2)
+                surf |= on
+            bad[t[~(surf[:, :-1] & surf[:, 1:]).any(1)]] = True
+        return bad
 
     @staticmethod
     def _dense(trail, step=0.1, jump=0.8):

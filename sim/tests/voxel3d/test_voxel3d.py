@@ -237,3 +237,34 @@ def test_rebuilt_beams_give_no_false_panes():
             det.detect(s["xyz"], s["intensity"], s["ring"], s["az"] // 2, s["ret"], s["origin"], 0.0)
         n[dual] = len(det.panes)
     assert n[False] == 0
+
+
+def test_no_way_down_the_side_of_a_stair_or_stage():
+    """Noise on the side face must not become a step half way down (0.33 m: two stair steps; 0.45 m: a stage)."""
+    for h, boxes in ((0.33, [(4, 2, 0, 4.3, 4, .165), (4.3, 2, 0, 7, 4, .33)]),
+                     (0.45, [(3.1, 2, 0, 3.4, 4, .15), (3.4, 2, 0, 3.7, 4, .30), (3.7, 2, 0, 7, 4, .45)])):
+        w = box_world(ROOM + boxes, [0] * (5 + len(boxes)))
+        for seed in (1, 3, 5):
+            m, rng = V.VoxelMap(min_scans=1), np.random.default_rng(seed)
+            for y in (1.0, 5.0):
+                for x in np.arange(1.5, 8.5, 0.35):
+                    s = lidar.scan(w, (x, y, 0.0, 0.0), rng=rng)
+                    m.add_pose(x, y, 0.0)
+                    m.add_scan(s["xyz"], s["origin"])
+            z = 0.0
+            for x in np.arange(1.5, 6, 0.2):
+                z = w.support(x, 3.0, z)
+                s = lidar.scan(w, (x, 3.0, z, 0.0, w.pitch(x, 3.0, z, 0.0)), rng=rng)
+                m.add_scan(s["xyz"], s["origin"])
+            L = m.layer()
+            p = L.node_xyz()
+            a, b = p[L.e_src], p[L.e_dst]
+            # everything that can be reached from the top without using the steps (x > 4.6)
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import dijkstra
+            k = (a[:, 0] > 4.6) & (b[:, 0] > 4.6)
+            G = coo_matrix((np.ones(k.sum()), (L.e_src[k], L.e_dst[k])), shape=(L.N, L.N)).tocsr()
+            n = L.nearest_node(5.7, 3.0, h)
+            assert n >= 0
+            q = p[np.isfinite(dijkstra(G, indices=n))]
+            assert len(q) > 40 and q[:, 2].min() > h - 0.12, (h, seed)
