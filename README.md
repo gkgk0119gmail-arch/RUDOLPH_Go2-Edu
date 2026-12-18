@@ -12,6 +12,8 @@
 
 <sub>실제 복도에서 덕트 호스 아래를 몸을 낮춰 지나간다(잔상 합성). 오른쪽 A·B·C는 그 순간 정책이 본 깊이 영상이다.</sub>
 
+> **이 브랜치(`voxel3d`)는 3D 복셀 지도로 바꾸는 개발판이다.** 유리벽 인식, 추락 방지, 층별 제보, 계단·경사로 보행을 더했고 아직 시뮬레이션에서만 확인했다. 바뀐 내용: [docs/pivot_20261218.md](docs/pivot_20261218.md)
+
 RUDOLPH는 **처음 보는 실내에서 사람을 찾는** 연구 프로젝트다. 지도가 없는 곳에 들어가 3D 지도를 만들고, 낮은 틈은 몸을 낮춰 통과하고, 사람이 말해 준 제보로 먼저 볼 곳을 정한다.
 
 - **실로봇** (이 문서): 3D SLAM과 학습한 정책 실행. 로봇에 탑재된 Jetson Orin NX에서 실행한다.
@@ -241,5 +243,6 @@ python3 run_hipan_nav.py --goal 2 0                 # 섀도: /hipan/cmd_shadow 
 - 설치·빌드: [docs/setup.md](docs/setup.md)
 - 문제 해결 기록: [docs/troubleshooting.md](docs/troubleshooting.md)
 - 항법 정책 설계와 결과: [docs/hipan_nav_design.md](docs/hipan_nav_design.md)
+- 3D 복셀 지도 전환 정리: [docs/pivot_20261218.md](docs/pivot_20261218.md)
 - 수색 노드 사용법: [docs/rudolph_search.md](docs/rudolph_search.md)
 - 시뮬레이션·강화학습: [sim/README.md](sim/README.md)
