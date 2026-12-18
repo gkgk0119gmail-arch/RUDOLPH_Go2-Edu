@@ -55,6 +55,37 @@ def _sum_keys(keys, counts):
     return u, np.bincount(inv, weights=counts).astype(np.int64)
 
 
+def multi_source(G, sources, directed=True):
+    """Shortest distance from the nearest source and which source it was (index into sources, -1: unreached).
+    (scipy 1.3 on the NX has no dijkstra(min_only=True): a super-source with 1e-6 edges does the same.)"""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    N, sources = G.shape[0], np.asarray(sources, np.int64)
+    own = np.full(N, -1, np.int64)
+    if len(sources) == 0:
+        return np.full(N, np.inf), own
+    g = G.tocoo()
+    H = coo_matrix((np.concatenate([g.data, np.full(len(sources), 1e-6)]),
+                    (np.concatenate([g.row, np.full(len(sources), N)]), np.concatenate([g.col, sources]))),
+                   shape=(N + 1, N + 1)).tocsr()
+    d, p = dijkstra(H, directed=directed, indices=N, return_predecessors=True)
+    d, p = d[:N], p[:N].astype(np.int64)
+    root = np.where(p == N, np.arange(N), p)                # pointer jumping to the source node
+    root[p < 0] = -1
+    ok = root >= 0
+    while True:
+        r2 = root.copy()
+        r2[ok] = root[root[ok]]
+        if (r2 == root).all():
+            break
+        root = r2
+    idx = np.full(N, -1, np.int64)
+    idx[sources] = np.arange(len(sources))
+    own[ok] = idx[root[ok]]
+    return d, own
+
+
 class VoxelMap:
     def __init__(self, res=0.1, zres=0.05, min_scans=3, carve_ratio=0.5, hit_cap=20, max_range=12.0, ray_range=9.0,
                  surface=0.15, carve_every=1, max_rays=6000, glass_min=2, body_h=0.30):
@@ -539,16 +570,8 @@ class Layer:
         wts = np.concatenate(wts) if wts else np.zeros(0)
         self.e_src, self.e_dst, self.e_t = rows, cols, wts
         # boundary distance (graph metres) -> penalty
-        from scipy.sparse.csgraph import dijkstra
-        if N:
-            Gd = coo_matrix((np.full(len(rows), 1.0) * 0 + wts * v_stand, (rows, cols)), shape=(N, N)).tocsr()
-            bnd = np.flatnonzero(self.boundary)
-            if len(bnd):
-                db = dijkstra(Gd, directed=False, indices=bnd, min_only=True)
-            else:
-                db = np.full(N, np.inf)
-        else:
-            db = np.zeros(0)
+        Gd = coo_matrix((wts * v_stand, (rows, cols)), shape=(N, N)).tocsr()
+        db = multi_source(Gd, np.flatnonzero(self.boundary), directed=False)[0] if N else np.zeros(0)
         self.d_bound = db
         pen = 1.0 + boundary_w * np.exp(-np.minimum(db, 10.0) / boundary_l)
         w = wts * 0.5 * (pen[rows] + pen[cols]) if N else wts
