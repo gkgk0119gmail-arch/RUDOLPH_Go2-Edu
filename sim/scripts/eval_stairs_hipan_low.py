@@ -42,6 +42,7 @@ ap.add_argument("--vx", type=float, default=0.5)
 ap.add_argument("--heights", default="0.25,0.30,0.34")
 ap.add_argument("--contact", default="clean", choices=["clean", "noisy", "rl_weak"])
 ap.add_argument("--delay_ms", type=int, default=0)
+ap.add_argument("--clean_map", action="store_true", help="perceptive student: perfect height map (diagnosis)")
 ap.add_argument("--goal", type=float, default=3.7)
 add_launcher_args(ap)
 args = ap.parse_args()
@@ -109,7 +110,7 @@ with launch_simulation(cfg, args):
     if args.student:
         from go2_lab.hipan_student import load_student
 
-        policy, hist = load_student(args.student, u, args.contact)  # noqa: F811
+        policy, hist = load_student(args.student, u, args.contact, args.clean_map)  # noqa: F811
 
     fc = SceneEntityCfg("contact_forces", body_names=FEET)
     fc.resolve(u.scene)
@@ -194,5 +195,5 @@ with launch_simulation(cfg, args):
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, contact=args.contact,
-                                                  delay_ms=args.delay_ms, vx=args.vx, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
+                                                  delay_ms=args.delay_ms, vx=args.vx, clean_map=args.clean_map, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
     env.close()

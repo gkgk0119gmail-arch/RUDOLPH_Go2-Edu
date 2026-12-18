@@ -74,7 +74,7 @@ class _Resets:
             p.reset(done)
 
 
-def load_student(path, u, contact="clean"):
+def load_student(path, u, contact="clean", clean_map=False):
     """Policy closure for a saved student on env ``u`` (obs dict -> action) and an object with ``reset(done)``.
     contact: clean | noisy | rl_weak foot-contact faults on the student input (ignored for --no_contact students).
     Students saved with ``local_map`` also read the simulated voxel-map height grid (go2_lab/local_map.py)."""
@@ -84,7 +84,7 @@ def load_student(path, u, contact="clean"):
     if ck.get("local_map", False):
         from go2_lab.local_map import LocalMap
 
-        lm = LocalMap(u)
+        lm = LocalMap(u, clean=clean_map)
     net = (HipanMapStudent if lm is not None else HipanStudent)(d=ck["obs_dim"]).to(dev).eval()
     net.load_state_dict(ck["student"])
     hist = History(n, dev, d=ck["obs_dim"])
