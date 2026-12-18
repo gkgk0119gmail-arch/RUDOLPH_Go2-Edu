@@ -61,7 +61,8 @@ class Camera:
         if self.kind == "fisheye":
             n = cv2.fisheye.undistortPoints(uv, self.K, self.D).reshape(-1, 2)
         else:
-            n = cv2.undistortPoints(uv, self.K, self.D).reshape(-1, 2)
+            crit = (cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, 100, 1e-10)         # the default 5 rounds are too few
+            n = cv2.undistortPointsIter(uv, self.K, self.D, None, None, crit).reshape(-1, 2)
         r = np.c_[n, np.ones(len(n))]
         return r / np.linalg.norm(r, axis=1, keepdims=True)
 
