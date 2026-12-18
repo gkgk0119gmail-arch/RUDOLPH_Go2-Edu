@@ -454,6 +454,9 @@ class Layer:
         inf = pair & ~occ & ~below_seen & above & ~S1
         # one inferred voxel per column near a height: keep the lowest of a vertical run
         inf &= ~down(inf, 1)
+        patch = np.zeros(0, np.int64)
+        if len(trail):
+            patch = self._start_patch(trail[0], sup, inf, occ, below_seen)
         sup_all = sup | inf
         self.n_inferred = int(inf.sum())
         # up to n_levels supports per column (ascending z)
@@ -500,14 +503,16 @@ class Layer:
         cls = np.where(gap < GAP_CROUCH, BLOCK, np.where(gap < GAP_STAND, CREEP, FREE)).astype(np.int8)
         cls[(cls == BLOCK) & gl_near] = GLASS
         trail_here = tr[ii, jj, np.clip(zz, 0, Z - 1)]
+        on_patch = np.isin(ii * Y + jj, patch)             # the beams pass over the start patch at 0.1-0.4 m only
         rim = np.zeros(len(zz), bool)
         tol = int(round(0.25 / zres))
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             a, b = np.clip(ii + dx, 0, X - 1), np.clip(jj + dy, 0, Y - 1)
             near = ((zi[:, a, b] >= 0) & (np.abs(zi[:, a, b] - zz[None, :]) <= tol)).any(0)
-            rim |= ~near & ~(nxt[a, b, np.minimum(zz + 1, Z - 1)] <= zz + int(GAP_STAND / zres))
+            # an obstacle the body cannot pass under keeps the robot in; one overhead does not
+            rim |= ~near & ~(nxt[a, b, np.minimum(zz + 1, Z - 1)] <= zz + int(GAP_CROUCH / zres))
         cls[((cls == FREE) | (cls == CREEP)) & rim & ~trail_here] = RIM
-        cls[((cls == FREE) | (cls == CREEP) | (cls == RIM)) & (ufrac > pending_frac) & ~trail_here] = PENDING
+        cls[((cls == FREE) | (cls == CREEP) | (cls == RIM)) & (ufrac > pending_frac) & ~trail_here & ~on_patch] = PENDING
         cls[trail_here & (cls == PENDING)] = FREE
         C = np.full((L, X, Y), -1, np.int8)
         C[lv, ii, jj] = cls
@@ -577,6 +582,33 @@ class Layer:
         w = wts * 0.5 * (pen[rows] + pen[cols]) if N else wts
         self.G = coo_matrix((w, (rows, cols)), shape=(N, N)).tocsr()
         self.edge_ok = okn
+
+    def _start_patch(self, p, sup, inf, occ, below_seen, r_max=2.6):
+        """The lowest ring meets the floor 1.7 m away, so at the start the robot's own cell is an island. In each
+        direction where floor is seen at foot height within r_max, the strip between the feet and that floor is
+        inferred (nothing occupied on it, not seen through below). Directions without floor (an edge) stay unknown."""
+        X, Y, Z = self.shape
+        k = int(math.floor((p[2] - 1e-3) / self.zres)) - self.org[2]
+        out = []
+        if not 1 <= k < Z - 12:
+            return np.zeros(0, np.int64)
+        for a in np.arange(0, 2 * math.pi, math.pi / 60):
+            r = np.arange(0.1, r_max, 0.1)
+            i = np.floor((p[0] + np.cos(a) * r) / self.cres).astype(int) - self.org[0]
+            j = np.floor((p[1] + np.sin(a) * r) / self.cres).astype(int) - self.org[1]
+            ok = (i >= 0) & (i < X) & (j >= 0) & (j < Y)
+            i, j = i[ok], j[ok]
+            fl = sup[i, j, k - 1:k + 2].any(1) & (r[ok] > 0.4)
+            bad = occ[i, j, k + 3:k + 12].any(1) | below_seen[i, j, k - 1]
+            if not fl.any():
+                continue
+            e = int(fl.argmax())
+            if bad[:e].any():
+                continue
+            m = ~sup[i[:e], j[:e], k - 1:k + 2].any(1) & ~inf[i[:e], j[:e], k - 1:k + 2].any(1)
+            inf[i[:e][m], j[:e][m], k] = True
+            out.append(i[:e] * Y + j[:e])
+        return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
 
     # ------------------------------------------------------------------------------------------------ helpers
     def node_xyz(self, ids=None):
