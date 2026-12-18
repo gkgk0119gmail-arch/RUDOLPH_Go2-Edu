@@ -59,7 +59,9 @@ if args.delay_max > 0:
 with launch_simulation(cfg, args):
     import gymnasium as gym
     import torch
-    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, check_rsl_rl_version, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+    from go2_lab.rl_compat import make_runner
 
     from go2_lab.hipan_low import motion_state
     from go2_lab.hipan_student import EST, H, HipanStudent, History
@@ -67,8 +69,7 @@ with launch_simulation(cfg, args):
     torch.manual_seed(args.seed)
     env = gym.make(args.task, cfg=cfg)
     venv = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
-    agent = handle_deprecated_rsl_rl_cfg(agent, check_rsl_rl_version())
-    runner = create_rsl_rl_runner(venv, agent)
+    runner = make_runner(venv, agent)
     runner.load(args.teacher)
     teach = runner.get_inference_policy(device=env.unwrapped.device)
     u = env.unwrapped
