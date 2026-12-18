@@ -746,6 +746,19 @@ class HipanLowV8bEnvCfg(HipanLowV8EnvCfg):
 
 
 @configclass
+class HipanLowV8dEnvCfg(HipanLowV8bEnvCfg):
+    """Fine-tune from teacher_v8b with ONE change: 0-40 ms control delay per robot and episode (the students always had
+    it, the teacher never). Diagnosis 2026-12-19 (results/hipan_low/stairs/diag_*): 20 ms takes teacher v8b from 90 to
+    48 % climbing 0.18 m risers; student v8p with a perfect map equals the delayed teacher, and at 0 ms reaches 83 %."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from .crouch import delayed_action
+
+        delayed_action(self, 0, 8)
+
+
+@configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):
         super().__post_init__()

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 R = Path(__file__).resolve().parents[1] / "results/hipan_low"
-NAMES = ["v7c", "v8c", "v8p"]
+NAMES = ["v7c", "v8c", "v8p", "v8dc", "v8dp"]
 
 
 def load(p):
@@ -39,7 +39,7 @@ for t in ("push", "reversal"):
             k = [k for k in f[0] if "fell" in k][-1]  # after the push / switch
             print(f"== {t} {n}: cells {len(f)} mean {k} {100 * mean([x[k] for x in f]):.1f} % max {100 * max(x[k] for x in f):.1f} %")
 print("== stairs [finished, fell]")
-sets = [("v7_teacher", "v8b_teacher", "v7c", "v8c", "v8p"), ("v8b_teacher_vx08_h034", "v7c_vx08_h034", "v8c_vx08_h034", "v8p_vx08_h034")]
+sets = [("diag_v8b_teacher_d20", "v8d_teacher_d20", "v7c", "v8c", "v8dc", "v8p", "v8dp"), ("v8b_teacher_vx08_h034", "v7c_vx08_h034", "v8c_vx08_h034", "v8p_vx08_h034", "v8dc_vx08_h034", "v8dp_vx08_h034")]
 for ss in sets:
     D = {s: load(R / f"stairs/{s}.json") for s in ss}
     D = {s: d for s, d in D.items() if d}
