@@ -8,8 +8,10 @@ Course: one terrain column per case, every robot starts at the tile centre facin
   stairs_<down|up>_<riser>_<tread>: 9-step flight (pyramid: centre = top landing -> descend; inverted -> climb),
       risers 0.10-0.20 m, treads 0.30 m (+ 0.26 m at 0.16 / 0.18 m)
   ramp_<down|up>_<deg>: 10-30 deg ramp
-Per case: success (walked >= 3.7 m out, i.e. past the last step / ramp end, without falling), fell (episode
-terminated: trunk / head contact or timeout excluded), progress (m, mean), stumbles per robot (onsets of a foot whose
+2026-12-18: the first runs used a 14 s limit (files *_14s.json); teacher v8 descends without falling but at ~0.2 m/s,
+so 14 s counted slow descents as failures. Now 30 s, and ``success_fast`` keeps the 14 s criterion.
+Per case: success (walked >= 3.7 m out, i.e. past the last step / ramp end, without falling), fell (trunk / head
+contact before the goal), progress (m, mean), stumbles per robot (onsets of a foot whose
 horizontal contact force > 4x its vertical force: toe against a riser / nosing), shank / thigh hits per robot, time to
 3.7 m (s, successes only), height error on the course.
 """
@@ -34,7 +36,8 @@ ap.add_argument("--student")
 ap.add_argument("--out")
 ap.add_argument("--task", default="Go2-HiPAN-Low-V8")
 ap.add_argument("--per", type=int, default=32, help="robots per (case, height)")
-ap.add_argument("--seconds", type=float, default=14.0)
+ap.add_argument("--seconds", type=float, default=30.0)
+ap.add_argument("--fast_s", type=float, default=14.0, help="also report the share that reached the goal within this time")
 ap.add_argument("--vx", type=float, default=0.5)
 ap.add_argument("--heights", default="0.25,0.30,0.34")
 ap.add_argument("--contact", default="clean", choices=["clean", "noisy", "rl_weak"])
@@ -173,7 +176,8 @@ with launch_simulation(cfg, args):
                 continue
             ok = done_ok[q]
             r = dict(case=name, height_cmd=h, n=int(q.sum()), success=round(float(ok.float().mean()), 3),
-                     fell=round(float((~alive[q]).float().mean()), 3), progress_m=round(float(prog[q].mean()), 2),
+                     success_fast=round(float((ok & (t_goal[q] <= args.fast_s)).float().mean()), 3),
+                     fell=round(float((~alive & ~done_ok)[q].float().mean()), 3), progress_m=round(float(prog[q].mean()), 2),
                      stumbles=round(float(stumble[q].mean()), 2), leg_hits=round(float(hits[q].mean()), 2),
                      t_goal_s=round(float(t_goal[q][ok].mean()), 2) if ok.any() else None,
                      height_err=round(float(herr[q].sum() / hcnt[q].sum().clamp(min=1)), 4))
@@ -183,10 +187,12 @@ with launch_simulation(cfg, args):
     summ = {}
     for ci, name in enumerate(NAMES):
         q = case == ci
-        summ[name] = [round(float(done_ok[q].float().mean()), 3), round(float((~alive[q]).float().mean()), 3)]
-    print("summary [success, fell] by case:", json.dumps(summ), flush=True)
+        fast = done_ok[q] & (t_goal[q] <= args.fast_s)
+        # a fall after the goal was reached (flat ground beyond the course) is not a fall on the course
+        summ[name] = [round(float(x.float().mean()), 3) for x in (done_ok[q], (~alive & ~done_ok)[q], fast)]
+    print("summary [success, fell, success within fast_s] by case:", json.dumps(summ), flush=True)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, contact=args.contact,
-                                                  delay_ms=args.delay_ms, vx=args.vx, rows=rows, summary=summ), indent=1))
+                                                  delay_ms=args.delay_ms, vx=args.vx, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
     env.close()
