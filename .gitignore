@@ -22,3 +22,5 @@ cv/results/
 cv/weights/
 # Go2 meshes for the laptop RViz, downloaded by tools/zenoh/laptop.sh
 tools/zenoh/ament/
+gs/data/
+gs/out/
