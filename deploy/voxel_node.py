@@ -1,0 +1,408 @@
+"""3D voxel exploration node (ROS2): the voxel stack in one process, next to the 2.5D nodes it can replace. NOT yet run on
+the NX or the robot.
+
+    python3 voxel_node.py                  # SHADOW: map, goal and path for rviz only
+    python3 voxel_node.py --live           # also /goal_pose for run_hipan_nav.py --planner
+
+Run it INSTEAD of terrain_node.py + rudolph_search.py (same topic names; two publishers on /rudolph/terrain would fight).
+in : /cloud_registered_body, /Odometry (FAST-LIO), /pgo/path, TF map -> camera_init and body -> hesai_lidar,
+     /hipan/debug (low policy: IMU roll / pitch, base height, command and estimated velocity -> bump detector),
+     /rudolph/clue_text (Korean sentence -> llama-server parser), /rudolph/clue_json (already parsed),
+     /rudolph/victim_here, /clicked_point (person found)
+out: /rudolph/terrain      OccupancyGrid of the robot's floor, 0.2 m, terrain_node.py values: wall / glass / drop / rim 100,
+                           crouch 60, floor 0, unknown -1 (TerrainPlanner works on it unchanged)
+     /rudolph/voxel_cloud  x y z intensity = 10 occupied, 11 glass, else support class (voxel_map.CLASS_NAMES)
+     /rudolph/voxel_path, /rudolph/goal, /rudolph/status
+     /goal_pose            (--live) a point --ahead m along the voxel path, odometry frame: the nav never has to plan
+                           across unknown space itself
+Heights: scans are levelled by the IMU as in terrain_node.py, but z is kept (floors!): FAST-LIO z + VerticalLock.
+"""
+import argparse
+import collections
+import json
+import math
+import threading
+import time
+import urllib.request
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PointStamped, PoseStamped
+from nav_msgs.msg import OccupancyGrid, Odometry, Path as PathMsg
+from sensor_msgs.msg import PointCloud2, PointField
+from std_msgs.msg import Empty, Float32MultiArray, String
+
+import voxel_map as V
+from glass import BumpDetector, GlassDetector
+from voxel_planner import Belief3D, VoxelPlanner
+from clue import schema as SCH                       # voxel_planner put sim/ on the path
+from clue.prompts import PROMPTS
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--live", action="store_true")
+ap.add_argument("--scan_hz", type=float, default=5.0)
+ap.add_argument("--decide", type=float, default=2.0, help="new layer + goal every [s]")
+ap.add_argument("--start_floor", type=int, default=1, help="floor number where the robot starts ('3층' needs it)")
+ap.add_argument("--n_unclued", type=int, default=1)
+ap.add_argument("--ahead", type=float, default=3.0)
+ap.add_argument("--min_scans", type=int, default=3)
+ap.add_argument("--i_spike", type=float, default=150.0, help="glass spike intensity: calibrate on the real XT16")
+ap.add_argument("--no_glass", action="store_true")
+ap.add_argument("--h_up", type=float, default=0.18, help="highest step the low policy climbs [m]")
+ap.add_argument("--max_slope", type=float, default=40.0)
+ap.add_argument("--parser", default="http://127.0.0.1:8080")
+ap.add_argument("--odom_frame", default="camera_init")
+ap.add_argument("--imu_above_base", type=float, default=0.042)
+ap.add_argument("--base_h", type=float, default=0.30)
+args = ap.parse_args()
+
+rclpy.init()
+node = rclpy.create_node("rudolph_voxel")
+log = node.get_logger()
+from tf2_ros import Buffer, TransformListener  # noqa: E402
+
+tf_buf = Buffer()
+tf_lis = TransformListener(tf_buf, node)
+lock = threading.Lock()
+S = dict(T=(0.0, 0.0, 0.0, 0.0), lidar=None, pose=None, kf=np.zeros((0, 4)), t_scan=0.0, n=0, event=True, goal=None,
+         none_t=None, done=False)
+M = V.VoxelMap(min_scans=args.min_scans, max_rays=3000)
+DET = None if args.no_glass else GlassDetector(i_spike=args.i_spike, dual=False)     # no ring / time in this cloud
+LOCK = V.VerticalLock()
+BUMP = BumpDetector()
+P = None
+odoms, scans, dbgs = collections.OrderedDict(), collections.deque(maxlen=3), collections.deque(maxlen=200)
+
+
+def stamp(m):
+    return round(m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, 4)
+
+
+def quat_R(q):
+    x, y, z, w = q.x, q.y, q.z, q.w
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def yaw_of(q):
+    return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+
+def rp_mat(r, p):
+    cr, sr, cp, sp = math.cos(r), math.sin(r), math.cos(p), math.sin(p)
+    return np.array([[cp, sp * sr, sp * cr], [0, cr, -sr], [-sp, cp * sr, cp * cr]])
+
+
+def say(s):
+    log.info(s)
+    pub_status.publish(String(data=s))
+
+
+def on_odom(m):
+    p = m.pose.pose.position
+    with lock:
+        odoms[stamp(m)] = (quat_R(m.pose.pose.orientation), np.array([p.x, p.y, p.z]))
+        while len(odoms) > 60:
+            odoms.popitem(last=False)
+
+
+def on_scan(m):
+    now = time.time()
+    if now - S["t_scan"] < 1.0 / args.scan_hz:
+        return
+    S["t_scan"] = now
+    off = {f.name: f.offset for f in m.fields}
+    names = [n for n in ("x", "y", "z", "intensity") if n in off]
+    a = np.frombuffer(bytes(m.data), np.dtype({"names": names, "formats": ["<f4"] * len(names),
+                                               "offsets": [off[n] for n in names], "itemsize": m.point_step}),
+                      count=m.width * m.height)
+    xyz = np.stack([a["x"], a["y"], a["z"]], 1).astype(np.float64)
+    inten = a["intensity"].astype(np.float64) if "intensity" in off else np.zeros(len(xyz))
+    ok = np.isfinite(xyz).all(1)
+    ok &= ~((np.abs(xyz[:, 0]) < 0.50) & (np.abs(xyz[:, 1]) < 0.30) & (xyz[:, 2] > -0.55) & (xyz[:, 2] < 0.30))
+    scans.append((stamp(m), xyz[ok], inten[ok], now))
+
+
+def on_path(m):
+    with lock:
+        S["kf"] = np.array([(p.pose.position.x, p.pose.position.y, p.pose.position.z, yaw_of(p.pose.orientation))
+                            for p in m.poses]).reshape(-1, 4)
+
+
+def on_dbg(m):
+    """[state, cmd 5 (vx vy wz h roll), est 5 (vx vy vz h roll), roll, pitch, yaw, ...]"""
+    d, now = m.data, time.time()
+    if len(d) <= 12 or int(d[0]) not in (2, 3):
+        return
+    dbgs.append((now, float(d[11]), float(d[12]), float(d[9]) if d[9] > 0.05 else args.base_h))
+    if int(d[0]) == 3 and S["pose"] is not None:
+        c = BUMP.update(now, float(d[1]), float(d[2]), float(d[6]), float(d[7]))
+        if c is not None:
+            x, y, z, yaw = S["pose"]
+            with lock:
+                M.add_bump(x, y, z, yaw + c, kf=kf_now()[0], kf_pose=kf_now()[1])
+            S["event"] = True
+            say("bump: walking command without motion, wall marked ahead")
+
+
+def kf_now():
+    k = S["kf"]
+    return (len(k) - 1, tuple(k[-1])) if len(k) else (-1, (0.0, 0.0, 0.0, 0.0))
+
+
+def to_map(p):
+    tx, ty, tz, a = S["T"]
+    c, s = math.cos(a), math.sin(a)
+    return np.array([tx + c * p[0] - s * p[1], ty + s * p[0] + c * p[1], tz + p[2]])
+
+
+def to_odom(x, y):
+    tx, ty, _, a = S["T"]
+    c, s = math.cos(a), math.sin(a)
+    return c * (x - tx) + s * (y - ty), -s * (x - tx) + c * (y - ty)
+
+
+def lookups():
+    try:
+        tr = tf_buf.lookup_transform("map", args.odom_frame, rclpy.time.Time()).transform
+        S["T"] = (tr.translation.x, tr.translation.y, tr.translation.z, yaw_of(tr.rotation))
+    except Exception:  # noqa: BLE001  (no PGO yet: identity)
+        pass
+    if S["lidar"] is None:
+        try:
+            t = tf_buf.lookup_transform("body", "hesai_lidar", rclpy.time.Time()).transform.translation
+            S["lidar"] = np.array([t.x, t.y, t.z])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def work():
+    global P
+    while rclpy.ok():
+        if not scans:
+            time.sleep(0.01)
+            continue
+        st, xyz, inten, t_rx = scans.popleft()
+        with lock:
+            k = min(odoms, key=lambda s: abs(s - st)) if odoms else None
+            od = odoms[k] if k is not None and abs(k - st) < 0.05 else None
+        if od is None:
+            continue
+        R, t = od
+        lid = S["lidar"] if S["lidar"] is not None else np.array([0.17, 0.0, 0.09])
+        yl = math.atan2(R[1, 0], R[0, 0])
+        imu = min(dbgs, key=lambda d: abs(d[0] - t_rx)) if dbgs else None
+        if imu is not None and abs(imu[0] - t_rx) < 0.1:
+            Rg, h = rp_mat(imu[1], imu[2]), imu[3]
+        else:
+            c, s = math.cos(-yl), math.sin(-yl)
+            Rg, h = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ R, args.base_h
+        yaw = yl + S["T"][3]
+        b = to_map(t)
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        Ry = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+        zb = b[2] + LOCK.off
+        pts = xyz @ (Ry @ Rg).T + np.array([b[0], b[1], zb])
+        org = (Ry @ Rg) @ lid + np.array([b[0], b[1], zb])
+        zf = zb - args.imu_above_base - h
+        # FAST-LIO keeps no ring / azimuth: the beam's angles in the LiDAR frame give them back
+        rel = xyz - lid
+        ring = np.clip(np.round((np.degrees(np.arctan2(rel[:, 2], np.hypot(rel[:, 0], rel[:, 1]))) + 15) / 2), 0, 15)
+        az = np.floor((np.degrees(np.arctan2(rel[:, 1], rel[:, 0])) % 360.0) / 0.36).astype(np.int64)
+        with lock:
+            dz = LOCK.correct(P.L if P else None, pts, b[0], b[1], zf)
+            pts[:, 2] += dz
+            org[2] += dz
+            zf += dz
+            pose = (float(b[0]), float(b[1]), float(zf), yaw)
+            M.add_pose(*pose[:3])
+            kf, kp = kf_now()
+            if DET is None:
+                M.add_scan(pts, org, kf, kp)
+            else:
+                DET.process(M, pts, inten, ring.astype(np.int64), az, np.zeros(len(pts), int), org, zf, kf, kp)
+            if P is None:
+                P = VoxelPlanner(Belief3D(pose[:2], zf, args.start_floor, n_unclued=args.n_unclued),
+                                 layer_kw=dict(h_up=args.h_up, h_down=args.h_up, max_slope_deg=args.max_slope))
+            elif P.L is not None:
+                P.look(pose)
+            S["pose"] = pose
+        S["n"] += 1
+
+
+def add_clue(c, text, pose):
+    with lock:
+        if P is None:
+            return say("no map yet: clue ignored")
+        fl = int(P.b.levels.floor_of(pose[2]))
+        k = P.b.add_clue(c, pose[0], pose[1], pose[3], fl)
+        S["event"] = True
+    say("clue %d: direction %s distance %s floor %s: %s" % (k, c.get("direction_deg"), c.get("distance_m"),
+                                                           P.b.clues[k]["target_floor"], text))
+
+
+def on_clue_json(m):
+    c, bad = SCH.normalize(json.loads(m.data))
+    if c is not None and c["utterance"] == "clue" and S["pose"] is not None:
+        add_clue(c, "json", S["pose"])
+
+
+def on_clue(m):
+    pose = S["pose"]
+
+    def run():
+        body = json.dumps({"messages": [{"role": "user", "content": PROMPTS["ft1"].format(u=m.data)}],
+                           "temperature": 0, "max_tokens": 200}).encode()
+        try:
+            rq = urllib.request.Request(args.parser + "/v1/chat/completions", body, {"Content-Type": "application/json"})
+            raw = json.loads(urllib.request.urlopen(rq, timeout=60).read())["choices"][0]["message"]["content"]
+            c, _ = SCH.normalize(SCH.extract_json(raw))
+        except Exception as e:  # noqa: BLE001  (service down: keep searching without the clue)
+            return say("parser failed (%s): clue ignored: %s" % (e, m.data))
+        if c is None or c["utterance"] != "clue":
+            return say("not a clue: %s" % m.data)
+        add_clue(c, m.data, pose)
+    if pose is not None:
+        threading.Thread(target=run, daemon=True).start()
+
+
+def found(x, y):
+    with lock:
+        if P is not None and S["pose"] is not None:
+            k = P.b.victim_found(x, y, S["pose"][2])
+            S["event"] = True
+            say("person found at (%.1f, %.1f), clue %s" % (x, y, k))
+
+
+def pose_msg(frame, x, y, z, yaw):
+    m = PoseStamped()
+    m.header.frame_id, m.header.stamp = frame, node.get_clock().now().to_msg()
+    m.pose.position.x, m.pose.position.y, m.pose.position.z = float(x), float(y), float(z)
+    m.pose.orientation.z, m.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+    return m
+
+
+def cloud_msg(pts):
+    m = PointCloud2()
+    m.header.frame_id, m.header.stamp = "map", node.get_clock().now().to_msg()
+    m.height, m.width = 1, len(pts)
+    m.fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+                for i, n in enumerate(("x", "y", "z", "intensity"))]
+    m.is_bigendian, m.point_step, m.row_step, m.is_dense = False, 16, 16 * len(pts), True
+    m.data = np.ascontiguousarray(pts, np.float32).tobytes()
+    return m
+
+
+def terrain_msg():
+    """The robot's floor as terrain_node.py would publish it."""
+    b, L = P.b, P.L
+    f = int(b.fidx(S["pose"][2]))
+    g = np.full((b.n, b.n), -1, np.int8)
+    k = b.known[f]
+    g[k == 0] = 0
+    l, i, j = np.nonzero((L.cls == V.CREEP) | (L.cls == V.RIM))
+    z = (L.zi[l, i, j] + L.org[2] + 1) * L.zres
+    on = np.abs(z - b.levels.z[b.floors[f]]) < 1.5
+    ii, jj = i + L.org[0] - b.g0[0], j + L.org[1] - b.g0[1]
+    on &= (ii >= 0) & (ii < b.n) & (jj >= 0) & (jj < b.n)
+    g[ii[on], jj[on]] = np.where(L.cls[l, i, j][on] == V.CREEP, 60, 100)
+    g[k == 1] = 100
+    w = P.win
+    m = OccupancyGrid()
+    m.header.frame_id, m.header.stamp = "map", node.get_clock().now().to_msg()
+    sub = g[w[0], w[1]].T                                   # row = y
+    m.info.resolution, m.info.width, m.info.height = 0.2, int(sub.shape[1]), int(sub.shape[0])
+    m.info.origin.position.x = float((w[0].start + b.g0[0]) * 0.2)
+    m.info.origin.position.y = float((w[1].start + b.g0[1]) * 0.2)
+    m.info.origin.orientation.w = 1.0
+    m.data = sub.reshape(-1).tolist()
+    return m
+
+
+def decide():
+    """Every tick: maybe a new layer and goal."""
+    lookups()
+    pose = S["pose"]
+    if P is None or pose is None:
+        return
+    g, now = S["goal"], time.time()
+    reached = g is not None and P.L is not None and P.arrived(pose, g)
+    if not (reached or S["event"] or now - S.get("t_dec", 0.0) >= args.decide):
+        return
+    S["t_dec"], S["event"], t0 = now, False, time.time()
+    with lock:
+        P.b.t = now
+        if len(S["kf"]) and M.maybe_rebuild({i: tuple(p) for i, p in enumerate(S["kf"])}):
+            M.trail = [(p[0], p[1], p[2] + LOCK.off - args.imu_above_base - args.base_h) for p in S["kf"]]
+            say("loop closure: voxel map rebuilt (%d keyframes)" % len(S["kf"]))
+        P.update_map(M, pose)
+        t1 = time.time()
+        goal, path = P.next_goal(pose, now)
+        if goal is not None and reached and np.linalg.norm(np.subtract(goal, g)) < 0.6:
+            P.reached_unresolved(g, now)
+            goal, path = P.next_goal(pose, now)
+        ter = terrain_msg()
+    pub_ter.publish(ter)
+    S["goal"] = None if goal is None else tuple(goal)
+    if goal is None:
+        S["none_t"] = S["none_t"] or now
+        if now - S["none_t"] > 5.0 and not S["done"]:
+            S["done"] = True
+            say("nothing reachable left unsearched")
+        return
+    S["none_t"], S["done"] = None, False
+    yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
+    pub_goal.publish(pose_msg("map", goal[0], goal[1], goal[2], yaw))
+    pm = PathMsg()
+    pm.header.frame_id, pm.header.stamp = "map", node.get_clock().now().to_msg()
+    pm.poses = [pose_msg("map", p[0], p[1], p[2] + 0.05, 0.0) for p in path]
+    pub_path.publish(pm)
+    if pub_nav is not None:
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path[:, :2], axis=0).T))] if len(path) > 1 else np.zeros(1)
+        q = path[min(int(np.searchsorted(s, args.ahead)), len(path) - 1)]
+        ox, oy = to_odom(q[0], q[1])
+        pub_nav.publish(pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(q[1] - pose[1], q[0] - pose[0]) - S["T"][3]))
+    S["n_dec"] = S.get("n_dec", 0) + 1
+    if S["n_dec"] % 5 == 1:
+        log.info("scans %d, blocks %d, nodes %d, floors %s, panes %d, layer %.0f ms, goal %.0f ms" % (
+            S["n"], M.n, P.L.N, sorted(P.b.levels.z), len(DET.panes) if DET else 0, (t1 - t0) * 1e3,
+            (time.time() - t1) * 1e3))
+
+
+def publish_cloud():
+    if P is None or P.L is None:
+        return
+    with lock:
+        occ, gl = M.occupied_points()
+        sp = P.L.support_points()
+    a = np.concatenate([np.c_[occ, np.where(gl, 11, 10)], sp[:, :4]])
+    pub_cloud.publish(cloud_msg(a))
+
+
+node.create_subscription(Odometry, "/Odometry", on_odom, 20)
+node.create_subscription(PointCloud2, "/cloud_registered_body", on_scan, 5)
+node.create_subscription(PathMsg, "/pgo/path", on_path, 2)
+node.create_subscription(Float32MultiArray, "/hipan/debug", on_dbg, 5)
+node.create_subscription(String, "/rudolph/clue_text", on_clue, 10)
+node.create_subscription(String, "/rudolph/clue_json", on_clue_json, 10)
+node.create_subscription(Empty, "/rudolph/victim_here", lambda m: found(*S["pose"][:2]) if S["pose"] else None, 10)
+node.create_subscription(PointStamped, "/clicked_point", lambda m: found(m.point.x, m.point.y), 10)
+pub_ter = node.create_publisher(OccupancyGrid, "/rudolph/terrain", 1)
+pub_cloud = node.create_publisher(PointCloud2, "/rudolph/voxel_cloud", 1)
+pub_goal = node.create_publisher(PoseStamped, "/rudolph/goal", 2)
+pub_path = node.create_publisher(PathMsg, "/rudolph/voxel_path", 2)
+pub_status = node.create_publisher(String, "/rudolph/status", 2)
+pub_nav = node.create_publisher(PoseStamped, "/goal_pose", 2) if args.live else None
+threading.Thread(target=work, daemon=True).start()
+node.create_timer(0.25, decide)
+node.create_timer(3.0, publish_cloud)
+log.info("RUDOLPH voxel exploration %s, start floor %d" % ("LIVE -> /goal_pose" if args.live else "SHADOW", args.start_floor))
+try:
+    rclpy.spin(node)
+except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+    pass
+finally:
+    node.destroy_node()
+    if rclpy.ok():
+        rclpy.shutdown()
