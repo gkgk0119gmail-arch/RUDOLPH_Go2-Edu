@@ -54,7 +54,7 @@ Unitree Go2 EDU Plus(Hesai XT16 + RealSense D435i)가 **처음 보는 재난 실
   - `count` / `count_qual`, `appearance` (나이·성별·상의 색), `certainty` (high / mid / low)
   - 난이도: 정보 개수 ≤ 2 쉬움, 3–4 보통, 5 이상 어려움
 - `clue/gen.py`: 라벨을 먼저 뽑고 틀로 문장 생성 (배선 확인용)
-- `results/clue/pilot_llm_v1.jsonl`: 라벨 → LLM(Claude)이 비정형 구어로 쓴 문장 150개
+- `results/clue/pilot_llm_v1.jsonl`: 라벨 → LLM이 비정형 구어로 쓴 문장 150개
   - 쉬움 36 / 보통 54 / 어려움 42 / 단서 아님 18 (구조 요청 10, 무관 8)
   - 말 더듬기, 자기 정정, 사투리, 구조 요청 + 단서가 섞인 말 포함
   - 파서(Qwen)와 다른 모델이 썼다. 실제 사람 말은 아직 없음

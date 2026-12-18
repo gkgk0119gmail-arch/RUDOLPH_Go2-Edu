@@ -1,6 +1,6 @@
 """Condition C glue: a simulator clue -> a Korean sentence, and a parsed JSON -> a simulator clue.
 
-The phrasings below were written by an LLM (Claude) as slot patterns, so they vary in wording, fillers and order but
+The phrasings below were written by an LLM as slot patterns, so they vary in wording, fillers and order but
 are still patterns: C measures what parsing costs on such sentences, not on recorded human speech.
 """
 from __future__ import annotations
