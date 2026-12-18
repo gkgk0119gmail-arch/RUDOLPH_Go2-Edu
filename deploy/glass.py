@@ -7,7 +7,9 @@ A LiDAR mostly sees THROUGH glass. What it does give (TOPGN 2408.05608, Cartogra
               plane, is a reflective sign, not glass.
   (b) dual    with a dual-return mode, a first (pane) and a second (behind it) return on one beam
   (c) mirror  beams reflected by the pane create a mirrored copy of the room behind it: points behind a known pane whose
-              mirror image falls on something mapped in front of it are dropped before they reach the map
+              mirror image falls on something mapped in front of it are dropped before they reach the map. OFF by
+              default (mirror=True turns it on): in the sim only about a quarter of the dropped points were reflections,
+              because a corridor continuing behind a glass door is its own mirror image
   (d) memory  evidence goes to VoxelMap.add_glass: a voxel with enough of it stays occupied however many beams pass
               through it, and glass is marked only where it was seen (the marks grow as the robot moves along the pane;
               an open door beside it stays open). Panes are kept as (line, extent) for (c).
@@ -57,7 +59,8 @@ def _line(xy):
 
 class GlassDetector:
     def __init__(self, i_spike=I_SPIKE, max_inc_deg=14.0, min_pts=5, rms=0.05, side_deg=8.0, max_solid=0.35,
-                 max_dist=8.0, fill_z=(0.10, 0.60)):
+                 max_dist=8.0, fill_z=(0.10, 0.60), mirror=False):
+        self.mirror = mirror
         self.i_spike, self.max_inc, self.min_pts, self.rms = i_spike, math.radians(max_inc_deg), min_pts, rms
         self.side, self.max_solid, self.max_dist, self.fill_z = math.radians(side_deg), max_solid, max_dist, fill_z
         self.panes = []
@@ -176,7 +179,7 @@ class GlassDetector:
     def process(self, vmap, xyz, intensity, ring, az, ret, origin, z_feet, kf=None, kf_pose=None):
         """detect + mirror removal + map update for one scan."""
         g, w = self.detect(xyz, intensity, ring, az, ret, origin, z_feet)
-        bad = self.mirror_mask(xyz, origin, vmap, z_feet)
+        bad = self.mirror_mask(xyz, origin, vmap, z_feet) if self.mirror else np.zeros(len(xyz), bool)
         vmap.add_scan(np.asarray(xyz)[~bad], origin, kf, kf_pose)
         for k in np.unique(w):
             vmap.add_glass(g[w == k], weight=int(k), kf=kf, kf_pose=kf_pose, thick=0)

@@ -1,0 +1,284 @@
+"""Where to go next on the voxel map: clue-weighted tour over frontiers the robot can really stand at, and the path there
+(NX: python 3.8, numpy 1.17, scipy 1.3). Uses voxel_map.Layer (supports, motion graph) and sim/clue/belief3d.py.
+
+  goals      only nodes the robot can reach on the motion graph, i.e. on floor that was seen, next to space the camera has
+             not searched or the LiDAR has not mapped. Nothing unknown is ever walked on, so nothing has to be believed
+             about what is behind glass or beyond an edge.
+  floor maps per floor, projected from the layer: FREE (traversable), OCC (wall / furniture / glass at body height, or a
+             DROP: no floor and the LiDAR looked through below floor level), UNK (the rest, including floor whose edge or
+             body volume is not settled yet). Unsearched space belongs to the goal that gets to it first through non-OCC
+             cells (geodesic), so space behind glass or outside an open window counts for nobody once it is recognised.
+  value      E_k = a * rest * G_k / sum G + sum_j w_j m_jk  (as in clue/search2d.py; w_j trust, m_jk clue mass owned by k)
+             + pooled mass of clues that name a floor nobody has seen: to goals on stairs going that way, else by G
+  order      open tour through up to 9 goal clusters minimising sum E_k * arrival time: exact (Held-Karp over subsets),
+             first leg + turn_s per radian. Working band: a goal on another floor costs band_s more, so a floor is
+             finished first unless the clue mass upstairs is worth the trip.
+  path       shortest time on the motion graph (crouch / stairs at half speed, penalty near edges and obstacles)
+"""
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from voxel_map import BLOCK, GLASS, Layer, multi_source  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sim"))
+from clue.belief3d import Belief3D  # noqa: E402
+from clue.search2d import CELL, FREE, OCC, UNK  # noqa: E402
+
+CAM_R, CAM_FOV = 4.0, math.radians(90)
+
+
+def tour_dp(start, T, w):
+    """Order minimising sum w_k * arrival_k (exact). start [n], T [n, n] times. -> (order, cost)."""
+    n = len(w)
+    W = np.array([sum(w[i] for i in range(n) if not s >> i & 1) for s in range(1 << n)])     # weight still waiting
+    J = np.full((1 << n, n), np.inf)
+    par = np.full((1 << n, n), -1, int)
+    for k in range(n):
+        J[1 << k, k] = start[k] * W[0]
+    for s in range(1, 1 << n):
+        for k in range(n):
+            if s >> k & 1 and s != 1 << k:
+                p = s ^ (1 << k)
+                c = J[p] + T[:, k] * W[p]
+                i = int(c.argmin())
+                J[s, k], par[s, k] = c[i], i
+    s, k = (1 << n) - 1, int(J[-1].argmin())
+    cost, seq = float(J[-1].min()), []
+    while k >= 0:
+        seq.append(k)
+        k, s = par[s, k], s ^ (1 << k)
+    return seq[::-1], cost
+
+
+class VoxelPlanner:
+    def __init__(self, belief, a=1.0, turn_s=6.0, band_s=20.0, cluster_m=2.0, max_clusters=9, t0=10.0, stuck_s=30.0,
+                 arrive=0.5, layer_kw=None):
+        self.b, self.a, self.turn_s, self.band_s = belief, a, turn_s, band_s
+        self.cluster_m, self.max_clusters, self.t0, self.stuck_s, self.arrive = cluster_m, max_clusters, t0, stuck_s, arrive
+        self.layer_kw = layer_kw or {}
+        self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
+        self.info = {}
+
+    # -- map ------------------------------------------------------------------------------------------------------
+    def update_map(self, vmap, pose):
+        """New layer + per-floor maps. pose = (x, y, z_feet, yaw)."""
+        L = self.L = vmap.layer(**self.layer_kw)
+        b = self.b
+        if L.N:
+            on = L.node_xyz()
+            flat = ~L.boundary                                        # inner cells of large surfaces, not furniture tops
+            b.levels.update(on[flat, 2])
+        b.levels.add(pose[2]) if self._standing(vmap, pose) else None
+        b.sync_floors()
+        F, n = len(b.floors), b.n
+        X, Y, Z = L.shape
+        oi, oj = L.org[0] - b.g0[0], L.org[1] - b.g0[1]               # layer index + o = belief index
+        i0, i1, j0, j1 = max(0, -oi), min(X, n - oi), max(0, -oj), min(Y, n - oj)
+        known = np.full((F, n, n), UNK, np.int8)
+        sup = np.zeros((F, n, n), bool)
+        glass = np.zeros((F, n, n), bool)
+        zt = (L.zi + L.org[2] + 1) * L.zres
+        val = L.zi >= 0
+        fl = np.full(L.zi.shape, -1)
+        fl[val] = b.fidx(zt[val])
+        ch = np.concatenate([np.zeros((X, Y, 1), np.int32), np.cumsum(L.occ, 2, dtype=np.int32)], 2)
+        cg = np.concatenate([np.zeros((X, Y, 1), np.int32), np.cumsum(L.glass, 2, dtype=np.int32)], 2)
+        cf = np.concatenate([np.zeros((X, Y, 1), np.int32), np.cumsum(L.free, 2, dtype=np.int32)], 2)
+        ii, jj = np.mgrid[0:X, 0:Y]
+
+        def count(c, z, lo, hi):
+            """Cells set between heights z + lo and z + hi (per column)."""
+            k0 = np.clip(np.round((z + lo) / L.zres).astype(int) - L.org[2], 0, Z)
+            k1 = np.clip(np.round((z + hi) / L.zres).astype(int) - L.org[2], 0, Z)
+            return c[ii, jj, k1] - c[ii, jj, np.minimum(k0, k1)]
+        self.win = (slice(i0 + oi, i1 + oi), slice(j0 + oj, j1 + oj))
+        loc = (slice(i0, i1), slice(j0, j1))
+        for f, num in enumerate(b.floors):
+            z = np.full((X, Y), b.levels.z[num])
+            s = np.zeros((X, Y), bool)
+            trav = np.zeros((X, Y), bool)
+            near = np.full((X, Y), np.inf)                           # local floor height: nearest support to the floor
+            for l in range(L.zi.shape[0]):
+                m = (fl[l] == f) & ((np.abs(zt[l] - b.levels.z[num]) < near) | (L.nid[l] >= 0)) & ~(trav & (L.nid[l] < 0))
+                # furniture tops above a floor surface do not count as the floor
+                m &= (np.abs(zt[l] - b.levels.z[num]) < 0.35) | (L.nid[l] >= 0)
+                z[m], near[m], s[m] = zt[l][m], np.abs(zt[l] - b.levels.z[num])[m], True
+                trav |= m & (L.nid[l] >= 0)
+            wall = count(ch, z, 0.25, 0.60) > 0
+            gl = count(cg, z, 0.25, 0.60) > 0
+            drop = ~s & (count(cf, z, -0.25, -0.10) > 0)
+            k = np.full((X, Y), UNK, np.int8)
+            k[trav] = FREE
+            k[((wall | gl) & ~trav) | drop] = OCC
+            known[f][self.win] = k[loc]
+            sup[f][self.win] = (s & ~wall)[loc]
+            glass[f][self.win] = gl[loc]
+        b.known = known
+        self.sup, self.glassm = sup, glass
+        b._wkey = None
+
+    def _standing(self, vmap, pose):
+        t = vmap.trail[-12:]
+        return len(t) >= 12 and max(abs(q[2] - pose[2]) for q in t) < 0.08
+
+    def look(self, pose, fov=CAM_FOV, rng=CAM_R):
+        """Camera footprint on the robot's floor: rays stop at walls and at floor nobody has seen, pass glass."""
+        b = self.b
+        f = int(b.fidx(pose[2]))
+        i0, j0 = b.cell(pose[0], pose[1])
+        ang = pose[3] + np.linspace(-fov / 2, fov / 2, int(91 * fov / CAM_FOV))
+        r = np.arange(0.5, rng / CELL, 0.5)
+        ii = np.clip(np.floor(pose[0] / CELL - b.g0[0] + np.cos(ang)[:, None] * r).astype(int), 0, b.n - 1)
+        jj = np.clip(np.floor(pose[1] / CELL - b.g0[1] + np.sin(ang)[:, None] * r).astype(int), 0, b.n - 1)
+        ok = self.sup[f][ii, jj] | self.glassm[f][ii, jj] | ((np.abs(ii - i0) <= 1) & (np.abs(jj - j0) <= 1))
+        vis = np.logical_and.accumulate(ok, axis=1)
+        seen = np.zeros((b.n, b.n), bool)
+        seen[ii[vis], jj[vis]] = True
+        seen[i0, j0] = True
+        b.look(f, seen)
+        return seen
+
+    # -- goals ----------------------------------------------------------------------------------------------------
+    def _candidates(self, d):
+        """Reachable nodes beside open space, one per 1 m block and floor; who owns which open cell."""
+        from scipy import ndimage
+        from scipy.sparse import coo_matrix
+
+        b, L = self.b, self.L
+        open_ = (b.known != OCC) & ~b.searched
+        r = np.flatnonzero(np.isfinite(d))
+        p = L.node_xyz(r)
+        nf = b.fidx(p[:, 2])
+        ni, nj = b.cell(p[:, 0], p[:, 1])
+        ins = (ni >= 0) & (ni < b.n) & (nj >= 0) & (nj < b.n)
+        near = np.stack([ndimage.binary_dilation(o, structure=np.ones((3, 3))) for o in open_])
+        sel = ins.copy()
+        sel[ins] = near[nf[ins], ni[ins], nj[ins]]
+        r, nf, ni, nj, p = r[sel], nf[sel], ni[sel], nj[sel], p[sel]
+        if len(r) == 0:
+            return None
+        key = (nf * 10 ** 8 + (ni // 5) * 10 ** 4 + nj // 5).astype(np.int64)
+        o = np.lexsort((d[r], key))
+        first = np.r_[True, key[o][1:] != key[o][:-1]]
+        c = o[first]
+        # geodesic ownership of the open cells, window = mapped area + 2 m on every floor
+        m = 10
+        ws = (slice(max(self.win[0].start - m, 0), min(self.win[0].stop + m, b.n)),
+              slice(max(self.win[1].start - m, 0), min(self.win[1].stop + m, b.n)))
+        kn = (b.known != FREE).any(0)                                 # trim the window to where anything is known
+        any_known = np.argwhere((b.known != UNK).any(0))
+        if len(any_known):
+            lo, hi = any_known.min(0) - m, any_known.max(0) + m + 1
+            ws = (slice(max(lo[0], 0), min(hi[0], b.n)), slice(max(lo[1], 0), min(hi[1], b.n)))
+        del kn
+        ow = open_[:, ws[0], ws[1]]
+        F, H, W = ow.shape
+        pas = ow.copy()
+        cf, ci, cj = nf[c], ni[c] - ws[0].start, nj[c] - ws[1].start
+        inw = (ci >= 0) & (ci < H) & (cj >= 0) & (cj < W)
+        c, cf, ci, cj = c[inw], cf[inw], ci[inw], cj[inw]
+        pas[cf, ci, cj] = True
+        idx = np.arange(F * H * W).reshape(F, H, W)
+        rows, cols = [], []
+        for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
+            A = (slice(None), slice(0, H - di), slice(max(0, -dj), W - max(0, dj)))
+            Bb = (slice(None), slice(di, H), slice(max(0, dj), W - max(0, -dj)))
+            ok = pas[A] & pas[Bb]
+            if di and dj:
+                ok &= pas[A[0], A[1], Bb[2]] & pas[Bb[0], Bb[1], A[2]]
+            rows.append(idx[A][ok])
+            cols.append(idx[Bb][ok])
+        rows, cols = np.concatenate(rows), np.concatenate(cols)
+        g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(idx.size, idx.size)).tocsr()
+        _, own = multi_source(g, idx[cf, ci, cj], directed=False)
+        own = own.reshape(F, H, W)
+        own[~ow] = -1
+        return dict(node=r[c], floor=cf, xyz=p[c], own=own, ws=ws, rc=(ni[c], nj[c]))
+
+    def next_goal(self, pose, t, event=False):
+        """-> (goal xyz or None, path [M, 3]). Keeps excluding goals the robot reached without resolving them."""
+        from scipy.sparse.csgraph import dijkstra
+
+        b, L = self.b, self.L
+        self.info = {}
+        s = L.nearest_node(pose[0], pose[1], pose[2])
+        if s < 0:
+            s = L.nearest_node(pose[0], pose[1], pose[2], r=1.2, dz=0.5)
+        if s < 0:
+            self.goal, self.path = None, []
+            return None, []
+        d, pred = dijkstra(L.G, directed=True, indices=s, return_predecessors=True)
+        c = self._candidates(d)
+        if c is None:
+            self.goal, self.path = None, []
+            return None, []
+        n, own = len(c["node"]), c["own"]
+        sel = own >= 0
+        G = np.bincount(own[sel], minlength=n).astype(float)
+        M = np.zeros(n)
+        bl = b.beliefs()
+        lost = 0.0                                                    # clue mass no goal leads to
+        for w, m in bl:
+            mk = np.bincount(own[sel], weights=m[:, c["ws"][0], c["ws"][1]][sel], minlength=n)
+            M += w * mk
+        rest = max(sum(f is None for f in b.found) - len(bl), 0) + sum(1 - w for w, _ in bl)
+        gsh = G / max(G.sum(), 1e-9)
+        E = self.a * rest * gsh + M + lost
+        # pooled clues: goals on the way to that floor (off every floor height, in the right direction)
+        here = int(b.levels.floor_of(pose[2]))
+        for w, p, tf in b.pools():
+            up = np.sign(tf - here)
+            z = c["xyz"][:, 2]
+            lv = np.array([b.levels.z[b.floors[f]] for f in c["floor"]])
+            stair = (z - b.levels.z[here]) * up > 0.4
+            stair &= (np.abs(z - lv) > 0.4) | (np.array([b.floors[f] for f in c["floor"]]) != here)
+            E += w * p * (stair / stair.sum() if stair.any() else gsh)
+        self.exclude = [(q, u) for q, u in self.exclude if u > t]
+        for q, _ in self.exclude:
+            E[np.linalg.norm(c["xyz"] - np.asarray(q)[None], axis=1) < 0.7] = 0.0
+        C = d[c["node"]]
+        # clusters (same floor, within cluster_m)
+        cl = []
+        for i in np.argsort(C):
+            for k in cl:
+                if c["floor"][k["rep"]] == c["floor"][i] and \
+                        np.linalg.norm(c["xyz"][k["rep"]] - c["xyz"][i]) <= self.cluster_m:
+                    k["E"] += E[i]
+                    break
+            else:
+                cl.append(dict(rep=i, E=float(E[i])))
+        cl = [k for k in cl if k["E"] > 1e-9]
+        if not cl:
+            self.goal, self.path = None, []
+            return None, []
+        cross = np.array([b.floors[f] != here for f in c["floor"]]) * self.band_s
+        cl = sorted(cl, key=lambda k: -k["E"] / (C[k["rep"]] + cross[k["rep"]] + self.t0))[:self.max_clusters]
+        reps = np.array([k["rep"] for k in cl])
+        w = np.array([k["E"] for k in cl])
+        start = C[reps] + cross[reps]
+        v = c["xyz"][reps, :2] - np.array(pose[:2])
+        nv = np.hypot(v[:, 0], v[:, 1])
+        turn = np.arccos(np.clip((v @ np.array([math.cos(pose[3]), math.sin(pose[3])])) / np.maximum(nv, 1e-6), -1, 1))
+        start = start + self.turn_s * turn * (nv > 1e-6)
+        if len(reps) > 1:
+            T = dijkstra(L.G, directed=True, indices=c["node"][reps])[:, c["node"][reps]]
+            T[~np.isfinite(T)] = 1e4
+            T += (c["floor"][reps][:, None] != c["floor"][reps][None]) * self.band_s
+            seq, cost = tour_dp(start, T, w)
+        else:
+            seq, cost = [0], 0.0
+        g = int(c["node"][reps[seq[0]]])
+        path = [g]
+        while path[-1] != s and pred[path[-1]] >= 0:
+            path.append(int(pred[path[-1]]))
+        self.path = L.node_xyz(path[::-1])
+        self.goal = self.path[-1]
+        self.info = dict(n_cand=n, E=w[seq], order=c["xyz"][reps[seq]], floor=here, cost=cost, time=float(d[g]))
+        return self.goal, self.path
+
+    def reached_unresolved(self, goal, t):
+        """The robot stands at goal but it is still the best one (the camera never faced the rest): skip it a while."""
+        self.exclude.append((tuple(goal), t + self.stuck_s))
