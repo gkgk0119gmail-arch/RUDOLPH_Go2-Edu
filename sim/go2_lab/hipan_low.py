@@ -718,6 +718,33 @@ class HipanLowV8EnvCfg(HipanLowV7EnvCfg):
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET)})
 
 
+def track_lin_vel_course(env, command_name, scale, gain: float = 2.0):
+    """track_lin_vel, x ``gain`` on stair / ramp columns."""
+    m = terrain_kind_mask(env, STAIR_TERRAINS + SLOPE_TERRAINS).float()
+    return track_lin_vel(env, command_name, scale) * (1.0 + (gain - 1.0) * m)
+
+
+def track_height_course(env, command_name, scale, course_scale: float = 0.01):
+    """track_height with a wider kernel on stair / ramp columns (sigma 5 -> 10 cm)."""
+    m = terrain_kind_mask(env, STAIR_TERRAINS + SLOPE_TERRAINS)
+    s = torch.where(m, torch.full_like(m, course_scale, dtype=torch.float), torch.full_like(m, scale, dtype=torch.float))
+    e = env.command_manager.get_command(command_name)[:, 0] - body_height(env)
+    return torch.exp(-e.square() / s)
+
+
+@configclass
+class HipanLowV8bEnvCfg(HipanLowV8EnvCfg):
+    """Fine-tune from teacher_v8: descend at the commanded speed. Teacher v8 went down 0.14 m stairs without falls but at
+    ~0.15-0.2 m/s for a 0.5 m/s command (2026-12-18, results/hipan_low/stairs/v8_teacher.json) while holding the body
+    height within 1 cm: the sharp height kernel (weight 0.6, sigma 5 cm) outweighed the velocity term (0.4). On stair /
+    ramp columns only: velocity reward x2, height kernel sigma 10 cm. Flat / rough / holes rewards unchanged."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards.track_vel.func = track_lin_vel_course
+        self.rewards.track_height.func = track_height_course
+
+
 @configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):
