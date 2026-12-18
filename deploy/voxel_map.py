@@ -460,7 +460,8 @@ class Layer:
         inf &= ~down(inf, 1)
         patch = np.zeros(0, np.int64)
         if len(trail):
-            patch = self._start_patch(trail[0], sup, inf, occ, below_seen)
+            patch = np.r_[self._start_patch(trail[0], sup, inf, occ, below_seen),
+                          self._landing_patch(trail, sup, inf, occ, free)]
         sup_all = sup | inf
         self.n_inferred = int(inf.sum())
         # up to n_levels supports per column (ascending z)
@@ -618,6 +619,39 @@ class Layer:
             inf[i[:e][m], j[:e][m], k] = True
             out.append(i[:e] * Y + j[:e])
         return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
+
+    def _landing_patch(self, trail, sup, inf, occ, free, r_max=1.4, climbed=0.4):
+        """On the last steps the pitched-up beams pass over the landing. While the robot is climbing, cells within r_max
+        at the height of the highest step in reach are inferred as floor where the slab itself was seen (from below: its
+        underside within 0.35 m under that height), with nothing standing on it and nothing seen through it."""
+        X, Y, Z = self.shape
+        none = np.zeros(0, np.int64)
+        x, y, z = trail[-1]
+        low = min(q[2] for q in trail[-30:])                          # the last ~3 m walked
+        if z - low < climbed:
+            return none
+        i0, j0, k0 = int(math.floor(x / self.cres)) - self.org[0], int(math.floor(y / self.cres)) - self.org[1], \
+            int(math.floor((z - 1e-3) / self.zres)) - self.org[2]
+        n = int(r_max / self.cres)
+        a, b = max(i0 - n, 0), min(i0 + n + 1, X)
+        c, d = max(j0 - n, 0), min(j0 + n + 1, Y)
+        hi = k0 + int(round(0.55 / self.zres))
+        if a >= b or c >= d or k0 < 8 or k0 + 1 >= Z:
+            return none
+        near = sup[a:b, c:d, k0 + 1:hi].sum((0, 1))
+        top = np.flatnonzero(near >= 3)                               # the highest step edge, not a stray voxel
+        if len(top) == 0:
+            return none
+        k = k0 + 1 + int(top[-1])
+        w = (slice(a, b), slice(c, d))
+        slab = occ[w][:, :, k - 7:k + 1].any(2)
+        clear = ~occ[w][:, :, k + 3:k + 12].any(2)
+        through = free[w][:, :, k - 3:k + 1].any(2)
+        have = sup[w][:, :, k - 1:k + 2].any(2)
+        m = np.argwhere(slab & clear & ~through & ~have) + [a, c]
+        inf[m[:, 0], m[:, 1], k] = True
+        e = np.argwhere(slab & clear) + [a, c]
+        return e[:, 0] * Y + e[:, 1]
 
     # ------------------------------------------------------------------------------------------------ helpers
     def node_xyz(self, ids=None):

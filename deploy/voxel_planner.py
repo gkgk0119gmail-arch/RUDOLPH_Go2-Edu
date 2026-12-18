@@ -197,7 +197,7 @@ class VoxelPlanner:
         own[~ow] = -1
         return dict(node=r[c], floor=cf, xyz=p[c], own=own, ws=ws, rc=(ni[c], nj[c]))
 
-    def next_goal(self, pose, t, event=False):
+    def next_goal(self, pose, t, _again=False):
         """-> (goal xyz or None, path [M, 3]). Keeps excluding goals the robot reached without resolving them."""
         from scipy.sparse.csgraph import dijkstra
 
@@ -255,6 +255,9 @@ class VoxelPlanner:
             else:
                 cl.append(dict(rep=i, E=float(E[i])))
         cl = [k for k in cl if k["E"] > 1e-9]
+        if not cl and self.exclude and not _again:                   # only given-up goals are left: try them again
+            self.exclude, self.gave_up = [], []
+            return self.next_goal(pose, t, _again=True)
         if not cl:
             self.goal, self.path = None, []
             return None, []

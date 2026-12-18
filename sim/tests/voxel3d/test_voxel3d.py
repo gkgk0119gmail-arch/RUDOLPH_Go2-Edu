@@ -195,3 +195,39 @@ def test_goal_is_never_behind_glass_or_edge():
     g, path = P.next_goal((4.7, 3, 0, 0), 0.0)
     assert g is not None and path[:, 0].max() < 6.0
     assert math.hypot(path[0][0] - 4.7, path[0][1] - 3) < 0.6
+
+
+def test_landing_is_reached_while_climbing():
+    """Climbing with the body pitched, the landing is joined before the robot stands on it; a shaft there is not."""
+    n, h, t = 12, 0.16, 0.30
+    st = [(5 + i * t, 2, -.05, 5 + (i + 1) * t, 4, (i + 1) * h) for i in range(n)]
+    top, xe = n * h, 5 + n * t
+    for slab in (True, False):
+        B = [(0, 0, -0.2, 16, 6, 0)] + st + ([(xe, 0, top - .15, 16, 6, top)] if slab else [])
+        w = box_world(B, [0] * len(B))
+        m, rng, z = V.VoxelMap(min_scans=1), np.random.default_rng(0), 0.0
+        for x in np.arange(15, 2, -0.3):             # the robot came past below: it knows the underside of the slab
+            s = lidar.scan(w, (x, 1.0, 0.0, 0.0), rng=rng)
+            m.add_scan(s["xyz"], s["origin"])
+        for x in np.arange(2, xe - 0.2, 0.15):
+            z = w.support(x, 3.0, z)
+            s = lidar.scan(w, (x, 3.0, z, 0.0, w.pitch(x, 3.0, z, 0.0)), rng=rng)
+            m.add_pose(x, 3.0, z)
+            m.add_scan(s["xyz"], s["origin"])
+        p = reach(m.layer(), x, 3.0, z)
+        far = p[(p[:, 0] > xe + 0.2) & (p[:, 2] > top - 0.3)]
+        assert (len(far) > 5) == slab
+
+
+def test_rebuilt_beams_give_no_false_panes():
+    """Two neighbouring beams in one angle bin at a corner are no dual return (dual=False, as in voxel_node.py)."""
+    w = box_world(ROOM + [(5, 2, 0, 5.4, 2.4, 2.0), (6, 3.5, 0, 6.3, 3.8, 2.0)], [0] * 7)
+    rng = np.random.default_rng(0)
+    n = {}
+    for dual in (True, False):
+        det = G.GlassDetector(dual=dual)
+        for x in np.arange(2, 4, 0.1):
+            s = lidar.scan(w, (x, 3.0, 0.0, 0.0), az_step=0.18, mode="strongest", rng=rng)
+            det.detect(s["xyz"], s["intensity"], s["ring"], s["az"] // 2, s["ret"], s["origin"], 0.0)
+        n[dual] = len(det.panes)
+    assert n[False] == 0
