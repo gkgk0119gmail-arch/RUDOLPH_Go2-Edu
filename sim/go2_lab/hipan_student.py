@@ -42,3 +42,28 @@ class History:
 
     def reset(self, done):
         self.new |= done.bool()
+
+
+def load_student(path, u, contact="clean"):
+    """Policy closure for a saved student on env ``u`` (obs dict -> action) and its History (reset it on done).
+    contact: clean | noisy | rl_weak foot-contact faults on the student input (ignored for --no_contact students)."""
+    dev, n = u.device, u.num_envs
+    ck = torch.load(path, map_location=dev, weights_only=True)
+    net = HipanStudent(d=ck["obs_dim"]).to(dev).eval()
+    net.load_state_dict(ck["student"])
+    hist = History(n, dev, d=ck["obs_dim"])
+    cn = None
+    if contact != "clean" and not ck.get("no_contact", False):
+        from go2_lab.contact_noise import ContactNoise
+
+        cn = ContactNoise(u, mode=contact)
+
+    def policy(o):
+        so = o["student"].clone()
+        if ck.get("no_contact", False):
+            so[:, 36:40] = 0.0
+        elif cn is not None:
+            so[:, 36:40] = cn()
+        return net(hist.push(so))[0]
+
+    return policy, hist

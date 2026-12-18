@@ -1,0 +1,191 @@
+"""Stairs / ramp eval of a HiPAN low-level teacher or student: success by riser height and ramp angle, up vs down.
+
+    python scripts/eval_stairs_hipan_low.py --ckpt <teacher.pt> [--student <student.pt>] [--contact rl_weak]
+        [--delay_ms 20] [--per 32] --out results/hipan_low/stairs/<name>.json
+
+Course: one terrain column per case, every robot starts at the tile centre facing +x, walks straight out at
+--vx m/s for --seconds with a fixed body height (0.25 / 0.30 / 0.34 m) and zero roll.
+  stairs_<down|up>_<riser>_<tread>: 9-step flight (pyramid: centre = top landing -> descend; inverted -> climb),
+      risers 0.10-0.20 m, treads 0.30 m (+ 0.26 m at 0.16 / 0.18 m)
+  ramp_<down|up>_<deg>: 10-30 deg ramp
+Per case: success (walked >= 3.7 m out, i.e. past the last step / ramp end, without falling), fell (episode
+terminated: trunk / head contact or timeout excluded), progress (m, mean), stumbles per robot (onsets of a foot whose
+horizontal contact force > 4x its vertical force: toe against a riser / nosing), shank / thigh hits per robot, time to
+3.7 m (s, successes only), height error on the course.
+"""
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import warp as wp
+
+wp.config.enable_backward = False
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import go2_lab  # noqa: E402,F401
+from isaaclab.app.sim_launcher import add_launcher_args, launch_simulation  # noqa: E402
+from isaaclab_tasks.utils.hydra import resolve_task_config  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--ckpt", required=True)
+ap.add_argument("--student")
+ap.add_argument("--out")
+ap.add_argument("--task", default="Go2-HiPAN-Low-V8")
+ap.add_argument("--per", type=int, default=32, help="robots per (case, height)")
+ap.add_argument("--seconds", type=float, default=14.0)
+ap.add_argument("--vx", type=float, default=0.5)
+ap.add_argument("--heights", default="0.25,0.30,0.34")
+ap.add_argument("--contact", default="clean", choices=["clean", "noisy", "rl_weak"])
+ap.add_argument("--delay_ms", type=int, default=0)
+ap.add_argument("--goal", type=float, default=3.7)
+add_launcher_args(ap)
+args = ap.parse_args()
+sys.argv = sys.argv[:1]
+HEIGHTS = tuple(float(x) for x in args.heights.split(","))
+
+cfg, agent = resolve_task_config(args.task, "rsl_rl_cfg_entry_point")
+import isaaclab.terrains as terrain_gen  # noqa: E402
+
+CASES = {}
+st = dict(platform_width=1.5, border_width=0.5)
+for r in (0.10, 0.12, 0.14, 0.16, 0.18, 0.20):
+    for tread in ((0.30, 0.26) if r in (0.16, 0.18) else (0.30,)):
+        CASES[f"stairs_down_{r:.2f}_{tread:.2f}"] = terrain_gen.MeshPyramidStairsTerrainCfg(
+            proportion=1.0, step_height_range=(r, r), step_width=tread, **st)
+        CASES[f"stairs_up_{r:.2f}_{tread:.2f}"] = terrain_gen.MeshInvertedPyramidStairsTerrainCfg(
+            proportion=1.0, step_height_range=(r, r), step_width=tread, **st)
+for deg in (10, 15, 20, 25, 30):
+    s = math.tan(math.radians(deg))
+    CASES[f"ramp_down_{deg}"] = terrain_gen.HfPyramidSlopedTerrainCfg(proportion=1.0, slope_range=(s, s),
+                                                                      platform_width=1.5, border_width=0.25)
+    CASES[f"ramp_up_{deg}"] = terrain_gen.HfInvertedPyramidSlopedTerrainCfg(proportion=1.0, slope_range=(s, s),
+                                                                            platform_width=1.5, border_width=0.25)
+NAMES = list(CASES)
+tg = cfg.scene.terrain.terrain_generator
+tg.sub_terrains = CASES
+tg.num_rows, tg.num_cols, tg.curriculum = 1, len(NAMES), True
+tg.difficulty_range = (0.0, 0.0)
+cfg.scene.terrain.max_init_terrain_level = 0
+cfg.scene.num_envs = args.per * len(NAMES) * len(HEIGHTS)
+cfg.curriculum.terrain_levels = None
+for k in ("command_levels", "penalty_scale"):
+    if getattr(cfg.curriculum, k, None) is not None:
+        setattr(cfg.curriculum, k, None)
+cfg.events.push_robot = None
+cfg.events.reset_base.params["pose_range"] = {"x": (0.0, 0.0), "y": (-0.2, 0.2), "yaw": (0.0, 0.0)}
+for k in ("base_velocity", "base_height", "base_roll"):
+    getattr(cfg.commands, k).resampling_time_range = (1e6, 1e6)
+cfg.episode_length_s = args.seconds + 2
+cfg.seed = 7
+if args.delay_ms:
+    from go2_lab.crouch import delayed_action
+
+    delayed_action(cfg, args.delay_ms // 5, args.delay_ms // 5)
+
+with launch_simulation(cfg, args):
+    import gymnasium as gym
+    import torch
+    from isaaclab.managers import SceneEntityCfg
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, check_rsl_rl_version, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
+
+    from go2_lab.crouch import body_height
+    from go2_lab.hipan_low import FEET, _t
+
+    env = gym.make(args.task, cfg=cfg)
+    venv = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
+    agent = handle_deprecated_rsl_rl_cfg(agent, check_rsl_rl_version())
+    runner = create_rsl_rl_runner(venv, agent)
+    runner.load(args.ckpt)
+    policy = runner.get_inference_policy(device=env.unwrapped.device)
+    u = env.unwrapped
+    n, dev = u.num_envs, u.device
+    hist = None
+    if args.student:
+        from go2_lab.hipan_student import load_student
+
+        policy, hist = load_student(args.student, u, args.contact)  # noqa: F811
+
+    fc = SceneEntityCfg("contact_forces", body_names=FEET)
+    fc.resolve(u.scene)
+    legs = SceneEntityCfg("contact_forces", body_names=[".*_thigh", ".*_calf"])
+    legs.resolve(u.scene)
+    cs, robot = u.scene.sensors["contact_forces"], u.scene["robot"]
+    case = u.scene.terrain.terrain_types.clone()  # one column per case
+    # heights: a random set of robots in every column
+    perm = torch.randperm(n, generator=torch.Generator().manual_seed(0)).to(dev)
+    hi = torch.empty(n, dtype=torch.long, device=dev)
+    hi[perm] = torch.arange(n, device=dev) % len(HEIGHTS)
+    hc = torch.tensor(HEIGHTS, device=dev)[hi]
+    vt, ht, rt = (u.command_manager.get_term(k) for k in ("base_velocity", "base_height", "base_roll"))
+
+    def fix():
+        vt.vel_command_b[:] = 0.0
+        vt.vel_command_b[:, 0] = args.vx
+        if hasattr(vt, "is_standing_env"):
+            vt.is_standing_env[:] = False
+        ht.target[:, 0] = hc
+        rt.target[:, 0] = 0.0
+
+    fix()
+    obs = venv.get_observations()
+    origin = u.scene.env_origins.clone()
+    alive = torch.ones(n, dtype=torch.bool, device=dev)
+    done_ok = torch.zeros(n, dtype=torch.bool, device=dev)
+    t_goal = torch.zeros(n, device=dev)
+    prog = torch.zeros(n, device=dev)
+    stumble = torch.zeros(n, device=dev)
+    hits = torch.zeros(n, device=dev)
+    herr, hcnt = torch.zeros(n, device=dev), torch.zeros(n, device=dev)
+    prev_st = torch.zeros(n, 4, dtype=torch.bool, device=dev)
+    prev_hit = None
+    steps = int(args.seconds / u.step_dt)
+    for t in range(steps):
+        fix()
+        with torch.inference_mode():
+            obs, _, done, _ = venv.step(policy(obs))
+            if hist is not None:
+                hist.reset(done)
+        alive &= ~u.termination_manager.terminated
+        live = alive & ~done_ok
+        x = (robot.data.root_pos_w.torch[:, :2] - origin[:, :2]).norm(dim=1)
+        prog = torch.where(live, torch.maximum(prog, x), prog)
+        reach = live & (x >= args.goal)
+        t_goal = torch.where(reach, torch.full_like(t_goal, (t + 1) * u.step_dt), t_goal)
+        done_ok |= reach
+        F = _t(cs.data.net_forces_w)[:, fc.body_ids]
+        stn = F[..., :2].norm(dim=-1) > 4.0 * F[..., 2].abs().clamp(min=1.0)
+        stumble += ((stn & ~prev_st).sum(1).float()) * live.float()
+        prev_st = stn
+        L = _t(cs.data.net_forces_w)[:, legs.body_ids].norm(dim=-1) > 1.0
+        if prev_hit is not None:
+            hits += ((L & ~prev_hit).sum(1).float()) * live.float()
+        prev_hit = L
+        herr += (body_height(u) - hc).abs() * live.float()
+        hcnt += live.float()
+    rows = []
+    for ci, name in enumerate(NAMES):
+        for h in HEIGHTS:
+            q = (case == ci) & ((hc - h).abs() < 1e-6)
+            if not q.any():
+                continue
+            ok = done_ok[q]
+            r = dict(case=name, height_cmd=h, n=int(q.sum()), success=round(float(ok.float().mean()), 3),
+                     fell=round(float((~alive[q]).float().mean()), 3), progress_m=round(float(prog[q].mean()), 2),
+                     stumbles=round(float(stumble[q].mean()), 2), leg_hits=round(float(hits[q].mean()), 2),
+                     t_goal_s=round(float(t_goal[q][ok].mean()), 2) if ok.any() else None,
+                     height_err=round(float(herr[q].sum() / hcnt[q].sum().clamp(min=1)), 4))
+            rows.append(r)
+            print(r, flush=True)
+    # compact summary: success by case over all heights
+    summ = {}
+    for ci, name in enumerate(NAMES):
+        q = case == ci
+        summ[name] = [round(float(done_ok[q].float().mean()), 3), round(float((~alive[q]).float().mean()), 3)]
+    print("summary [success, fell] by case:", json.dumps(summ), flush=True)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, contact=args.contact,
+                                                  delay_ms=args.delay_ms, vx=args.vx, rows=rows, summary=summ), indent=1))
+    env.close()
