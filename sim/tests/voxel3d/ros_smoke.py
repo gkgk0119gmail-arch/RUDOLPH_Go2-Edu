@@ -1,5 +1,5 @@
-"""Smoke test of deploy/voxel_node.py without a robot: fake FAST-LIO topics from a box world, the fake robot walks to the
-node's /goal_pose. Not a unit test (needs ROS2 and real time). Keep it off the robot's network:
+"""Smoke test of deploy/voxel_node.py without a robot: fake FAST-LIO topics from a box world, the fake robot follows
+the node's /rudolph/voxel_path (the real one gets /goal_pose and has its own local planner). Not a unit test (needs ROS2 and real time). Keep it off the robot's network:
 
     source /opt/ros/humble/setup.bash
     export ROS_DOMAIN_ID=77 ROS_LOCALHOST_ONLY=1
@@ -42,15 +42,16 @@ def count(k):
     return f
 
 
-def on_goal(m):
-    goal[0] = (m.pose.position.x + x0, m.pose.position.y + y0)
-    got["goal"] += 1
+def on_path(m):
+    got["path"] += 1
+    P = np.array([(q.pose.position.x + x0, q.pose.position.y + y0) for q in m.poses])
+    goal[0] = P[int(np.argmin(np.hypot(P[:, 0] - x, P[:, 1] - y))):]
 
 
 n.create_subscription(OccupancyGrid, "/rudolph/terrain", count("terrain"), 2)
 n.create_subscription(PointCloud2, "/rudolph/voxel_cloud", count("cloud"), 2)
-n.create_subscription(PathMsg, "/rudolph/voxel_path", count("path"), 2)
-n.create_subscription(PoseStamped, "/goal_pose", on_goal, 2)
+n.create_subscription(PathMsg, "/rudolph/voxel_path", on_path, 2)
+n.create_subscription(PoseStamped, "/goal_pose", count("goal"), 2)
 n.create_subscription(String, "/rudolph/status", lambda m: got["status"].append(m.data), 10)
 p_o, p_c = n.create_publisher(Odometry, "/Odometry", 10), n.create_publisher(PointCloud2, "/cloud_registered_body", 5)
 p_d, p_j = n.create_publisher(Float32MultiArray, "/hipan/debug", 5), n.create_publisher(String, "/rudolph/clue_json", 5)
@@ -59,8 +60,11 @@ dt = 0.2
 while time.time() - t0 < a.secs:
     tick = time.time()
     v = 0.0
+    moved = False
+    while goal[0] is not None and len(goal[0]) > 1 and math.hypot(goal[0][0][0] - x, goal[0][0][1] - y) < 0.15:
+        goal[0] = goal[0][1:]
     if goal[0] is not None:
-        dx, dy = goal[0][0] - x, goal[0][1] - y
+        dx, dy = goal[0][0][0] - x, goal[0][0][1] - y
         e = math.remainder(math.atan2(dy, dx) - yaw, 2 * math.pi)
         yaw += float(np.clip(e, -dt, dt))
         if abs(e) < 0.4 and math.hypot(dx, dy) > 0.1:
@@ -72,6 +76,7 @@ while time.time() - t0 < a.secs:
                 break
             if w.body_clear(nx, ny, nz, r=0.12)[0] >= W.GAP_CROUCH:
                 walked += 0.6 * dt
+                moved = True
                 x, y, z = nx, ny, nz
             else:
                 blocked += 1
@@ -83,7 +88,7 @@ while time.time() - t0 < a.secs:
     q.orientation.z, q.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
     p_o.publish(o)
     c, s = math.cos(yaw), math.sin(yaw)
-    p_d.publish(Float32MultiArray(data=[3.0, v, 0.0, 0.0, 0.3, 0.0, v, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, yaw]))
+    p_d.publish(Float32MultiArray(data=[3.0, v, 0.0, 0.0, 0.3, 0.0, v if moved else 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, yaw]))
     # the scan is taken at the LiDAR's own position, then written in the IMU (body) frame
     sc = lidar.scan(w, (x + c * LID[0], y + s * LID[0], z, yaw), mode="strongest", rng=rng, h_sensor=H + LID[2])
     d = sc["xyz"] - np.array([x, y, z + H])

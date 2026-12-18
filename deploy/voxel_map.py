@@ -452,6 +452,10 @@ class Layer:
         above = up(free, 2) | up(free, 3) | up(free, 4) | up(free, 6)
         below_seen = free | down(free, 1) | down(free, 2) | down(free, 3)
         inf = pair & ~occ & ~below_seen & above & ~S1
+        near = sup.copy()                                  # no second floor is guessed within 0.35 m of a seen one
+        for q in range(2, 8):
+            near |= up(sup, q) | down(sup, q)
+        inf &= ~near
         # one inferred voxel per column near a height: keep the lowest of a vertical run
         inf &= ~down(inf, 1)
         patch = np.zeros(0, np.int64)
@@ -548,7 +552,7 @@ class Layer:
                 inb = (a >= 0) & (a < X) & (b >= 0) & (b < Y)
                 ac, bc_ = np.clip(a, 0, X - 1), np.clip(b, 0, Y - 1)
                 cand = zf[:, ac, bc_]                                    # [L, N]
-                d = np.abs(cand - self.node_zi[None, :])
+                d = np.abs(cand - self.node_zi[None, :]) + 1000 * (nid[:, ac, bc_] < 0)     # standable levels first
                 best = d.argmin(0)
                 zt = cand[best, np.arange(N)]
                 tgt = nid[best, ac, bc_]

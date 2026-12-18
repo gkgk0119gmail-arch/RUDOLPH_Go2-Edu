@@ -67,7 +67,7 @@ lock = threading.Lock()
 S = dict(T=(0.0, 0.0, 0.0, 0.0), lidar=None, pose=None, kf=np.zeros((0, 4)), t_scan=0.0, n=0, event=True, goal=None,
          none_t=None, done=False)
 M = V.VoxelMap(min_scans=args.min_scans, max_rays=3000)
-DET = None if args.no_glass else GlassDetector(i_spike=args.i_spike)
+DET = None if args.no_glass else GlassDetector(i_spike=args.i_spike, dual=False)     # no ring / time in this cloud
 LOCK = V.VerticalLock()
 BUMP = BumpDetector()
 P = None
@@ -327,7 +327,7 @@ def decide():
     if P is None or pose is None:
         return
     g, now = S["goal"], time.time()
-    reached = g is not None and math.hypot(g[0] - pose[0], g[1] - pose[1]) < P.arrive and abs(g[2] - pose[2]) < 0.5
+    reached = g is not None and P.L is not None and P.arrived(pose, g)
     if not (reached or S["event"] or now - S.get("t_dec", 0.0) >= args.decide):
         return
     S["t_dec"], S["event"], t0 = now, False, time.time()

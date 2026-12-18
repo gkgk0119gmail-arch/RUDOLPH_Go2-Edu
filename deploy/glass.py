@@ -59,8 +59,8 @@ def _line(xy):
 
 class GlassDetector:
     def __init__(self, i_spike=I_SPIKE, max_inc_deg=14.0, min_pts=5, rms=0.05, side_deg=8.0, max_solid=0.35,
-                 max_dist=8.0, fill_z=(0.10, 0.60), mirror=False):
-        self.mirror = mirror
+                 max_dist=8.0, fill_z=(0.10, 0.60), mirror=False, dual=True):
+        self.mirror, self.dual = mirror, dual
         self.i_spike, self.max_inc, self.min_pts, self.rms = i_spike, math.radians(max_inc_deg), min_pts, rms
         self.side, self.max_solid, self.max_dist, self.fill_z = math.radians(side_deg), max_solid, max_dist, fill_z
         self.panes = []
@@ -103,7 +103,10 @@ class GlassDetector:
                 if on.sum() > self.max_solid * expect:
                     continue
                 self._emit(xyz[q], n, off, z_feet, out, wts, 2)
-        # (b) two returns on one beam, the nearer one on a plane
+        # (b) two returns on one beam, the nearer one on a plane. Needs the driver's own ring + firing time: in a cloud
+        # whose beams were rebuilt from angles, two neighbouring beams at a corner look the same as one beam twice
+        if not self.dual:
+            return (np.concatenate(out), np.concatenate(wts)) if out else (np.zeros((0, 3)), np.zeros(0, int))
         key = np.asarray(ring, np.int64) * naz + np.asarray(az, np.int64)
         order = np.lexsort((rng, key))
         k = key[order]

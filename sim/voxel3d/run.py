@@ -249,7 +249,8 @@ def episode(kind, seed, method, limit=600.0, n_victims=4, log=False):
         if all(f is not None for f in found):
             end = "all found"
             break
-        reached = goal is not None and math.hypot(goal[0] - x, goal[1] - y) < ARRIVE and abs(goal[2] - z) < 0.5
+        reached = goal is not None and (A.p.arrived(pose, goal) if isinstance(A, New) else
+                                        math.hypot(goal[0] - x, goal[1] - y) < ARRIVE and abs(goal[2] - z) < 0.5)
         if goal is None or reached or event or t - decide >= REPLAN - 1e-6:
             decide, event = t, False
             goal, path = A.plan(pose, goal, reached, t)

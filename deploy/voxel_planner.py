@@ -283,6 +283,12 @@ class VoxelPlanner:
         self.info = dict(n_cand=n, E=w[seq], order=c["xyz"][reps[seq]], floor=here, cost=cost, time=float(d[g]))
         return self.goal, self.path
 
+    def arrived(self, pose, goal):
+        """On stairs the next step shows only from close by: go right up to the goal there."""
+        off = abs(goal[2] - min(self.b.levels.z.values(), key=lambda z: abs(z - goal[2]))) > 0.25
+        return math.hypot(goal[0] - pose[0], goal[1] - pose[1]) < (0.2 if off else self.arrive) and \
+            abs(goal[2] - pose[2]) < (0.25 if off else 0.5)
+
     def reached_unresolved(self, goal, t):
         """The robot stands at goal but it is still the best one (the camera never faced the rest): skip it a while,
         twice as long every time it happens at the same place."""
