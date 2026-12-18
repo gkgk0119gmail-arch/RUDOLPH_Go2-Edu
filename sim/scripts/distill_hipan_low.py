@@ -38,6 +38,9 @@ ap.add_argument("--low_weight", type=float, default=0.0,
                 help="extra loss weight on robots commanded below 0.18 m (students fell 17-24 %% at 0.12 m rough vs teacher 5 %%)")
 ap.add_argument("--contact_noise", action="store_true",
                 help="real-like foot-contact faults (go2_lab/contact_noise.py) on the student input instead of zeroing it")
+ap.add_argument("--local_map", action="store_true",
+                help="perceptive student: also sees a noisy, late local height grid (go2_lab/local_map.py)")
+ap.add_argument("--init", help="start from this student (DAgger with the student acting from the first step)")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -59,16 +62,17 @@ if args.delay_max > 0:
 with launch_simulation(cfg, args):
     import gymnasium as gym
     import torch
-    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, check_rsl_rl_version, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+    from go2_lab.rl_compat import make_runner
 
     from go2_lab.hipan_low import motion_state
-    from go2_lab.hipan_student import EST, H, HipanStudent, History
+    from go2_lab.hipan_student import EST, H, HipanMapStudent, HipanStudent, History
 
     torch.manual_seed(args.seed)
     env = gym.make(args.task, cfg=cfg)
     venv = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
-    agent = handle_deprecated_rsl_rl_cfg(agent, check_rsl_rl_version())
-    runner = create_rsl_rl_runner(venv, agent)
+    runner = make_runner(venv, agent)
     runner.load(args.teacher)
     teach = runner.get_inference_policy(device=env.unwrapped.device)
     u = env.unwrapped
@@ -76,7 +80,14 @@ with launch_simulation(cfg, args):
 
     obs = venv.get_observations()
     D = obs["student"].shape[1]
-    net = HipanStudent(d=D).to(dev)
+    lmap = None
+    if args.local_map:
+        from go2_lab.local_map import LocalMap
+
+        lmap = LocalMap(u)
+    net = (HipanMapStudent if lmap else HipanStudent)(d=D).to(dev)
+    if args.init:
+        net.load_state_dict(torch.load(args.init, map_location=dev, weights_only=True)["student"])
     opt = torch.optim.Adam(net.parameters(), 1e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.iters, 1e-4)
     hist = History(n, dev, d=D)
@@ -90,12 +101,12 @@ with launch_simulation(cfg, args):
     def save(path, it):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         torch.save({"student": net.state_dict(), "teacher": args.teacher, "iters": it, "obs_dim": D, "history": H, "no_contact": bool(args.no_contact), "contact_noise": bool(args.contact_noise), "low_weight": args.low_weight,
-                    "est": EST, "delay_max_ms": args.delay_max * 5}, path)
+                    "est": EST, "local_map": bool(args.local_map), "delay_max_ms": args.delay_max * 5}, path)
 
     t0 = time.time()
     for it in range(args.iters):
-        beta = max(0.0, 1 - it / args.beta_iters)
-        X, A, M, W, fell = [], [], [], [], 0
+        beta = 0.0 if args.init else max(0.0, 1 - it / args.beta_iters)
+        X, A, M, W, fell = [], [], [], [], 0  # X: network inputs (history[, local map])
         with torch.no_grad():
             for _ in range(args.steps):
                 so = obs["student"].clone()
@@ -103,21 +114,23 @@ with launch_simulation(cfg, args):
                     so[:, 36:40] = 0.0
                 elif cn is not None:
                     so[:, 36:40] = cn()
-                h = hist.push(so)
+                h = (hist.push(so),) if lmap is None else (hist.push(so), lmap().clone())
                 a_t = teach(obs).clone()
                 m_t = motion_state(u).clone()
-                a_s, _ = net(h)
+                a_s, _ = net(*h)
                 X.append(h); A.append(a_t); M.append(m_t)
                 W.append(1.0 + args.low_weight * (u.command_manager.get_command("base_height")[:, 0] < 0.18).float())
                 use_t = torch.rand(n, 1, device=dev) < beta
                 obs, _, done, _ = venv.step(torch.where(use_t, a_t, a_s))
                 hist.reset(done)
+                if lmap is not None:
+                    lmap.reset(done)
                 if cn is not None:
                     cn.reset(done.bool())
                 fell += int(u.termination_manager.terminated.sum())
         la = lm = 0.0
         for t in torch.randperm(args.steps).tolist():
-            a, m = net(X[t])
+            a, m = net(*X[t])
             w = W[t] / W[t].mean()
             l1, l2 = ((a - A[t]).pow(2).mean(1) * w).mean(), ((m - M[t]).pow(2).mean(1) * w).mean()
             opt.zero_grad(); (l1 + l2).backward()
@@ -127,7 +140,8 @@ with launch_simulation(cfg, args):
         if it % 25 == 0 or it == args.iters - 1:
             el = time.time() - t0
             print(f"it {it}/{args.iters} beta {beta:.2f} action_mse {la:.4f} motion_rmse {lm ** .5:.3f} "
-                  f"falls/env/10s {fell / n / (args.steps * u.step_dt) * 10:.3f} {el:.0f}s "
+                  f"falls/env/10s {fell / n / (args.steps * u.step_dt) * 10:.3f} "
+                  f"level {float(u.scene.terrain.terrain_levels.float().mean()):.2f} {el:.0f}s "
                   f"ETA {el / (it + 1) * (args.iters - it - 1) / 60:.0f}min", flush=True)
         if args.save_every and it and it % args.save_every == 0:
             save(args.out.replace(".pt", f"_it{it}.pt"), it)

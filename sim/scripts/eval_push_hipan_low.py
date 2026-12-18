@@ -53,29 +53,24 @@ with launch_simulation(cfg, args):
     import gymnasium as gym
     import torch
     from isaaclab.managers import SceneEntityCfg
-    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, check_rsl_rl_version, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+    from go2_lab.rl_compat import make_runner
 
     from go2_lab.hipan_low import FEET, _t
 
     env = gym.make("Go2-HiPAN-Low", cfg=cfg)
     venv = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
-    agent = handle_deprecated_rsl_rl_cfg(agent, check_rsl_rl_version())
-    runner = create_rsl_rl_runner(venv, agent)
+    runner = make_runner(venv, agent)
     runner.load(args.ckpt)
     policy = runner.get_inference_policy(device=env.unwrapped.device)
     u = env.unwrapped
     n, dev = u.num_envs, u.device
     hist = None
     if args.student:
-        from go2_lab.hipan_student import HipanStudent, History
+        from go2_lab.hipan_student import load_student
 
-        ck = torch.load(args.student, map_location=dev, weights_only=True)
-        net = HipanStudent(d=ck["obs_dim"]).to(dev).eval()
-        net.load_state_dict(ck["student"])
-        hist = History(n, dev, d=ck["obs_dim"])
-
-        def policy(o):  # noqa: F811
-            return net(hist.push(o["student"]))[0]
+        policy, hist = load_student(args.student, u, "clean")
 
     fc = SceneEntityCfg("contact_forces", body_names=FEET)
     fc.resolve(u.scene)

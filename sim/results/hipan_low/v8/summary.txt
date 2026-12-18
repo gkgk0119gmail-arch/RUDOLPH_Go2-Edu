@@ -1,0 +1,96 @@
+== gait (contact clean / rl_weak): falls %, by height; track; rear load share; slip; height err cm
+flat  clean   v7c: all 1.2 h0.12:5.0 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.94 side:0.80 turn:0.89 turn_r:0.89 | stand load [0.28, 0.3, 0.21, 0.21] slip 0.038 herr 0.8 planted0.36turn [0.098, 0.156]
+flat  clean   v8c: all 0.2 h0.12:0.6 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.94 side:0.81 turn:0.83 turn_r:0.82 | stand load [0.29, 0.26, 0.24, 0.22] slip 0.040 herr 1.1 planted0.36turn [0.193, 0.129]
+flat  clean   v8p: all 0.2 h0.12:1.0 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.95 side:0.84 turn:0.87 turn_r:0.80 | stand load [0.28, 0.26, 0.24, 0.22] slip 0.040 herr 1.1 planted0.36turn [0.312, 0.203]
+flat  clean   v8dc: all 0.2 h0.12:0.6 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.84 side:0.82 turn:0.75 turn_r:0.78 | stand load [0.28, 0.24, 0.25, 0.23] slip 0.038 herr 1.0 planted0.36turn [0.163, 0.265]
+flat  clean   v8dp: all 0.0 h0.12:0.0 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.87 side:0.76 turn:0.76 turn_r:0.72 | stand load [0.28, 0.23, 0.25, 0.24] slip 0.039 herr 0.9 planted0.36turn [0.16, 0.335]
+flat  rl_weak v7c: all 1.5 h0.12:5.9 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.93 side:0.79 turn:0.89 turn_r:0.89 | stand load [0.28, 0.3, 0.21, 0.21] slip 0.038 herr 0.8 planted0.36turn [0.091, 0.159]
+flat  rl_weak v8c: all 0.1 h0.12:0.3 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.93 side:0.80 turn:0.84 turn_r:0.82 | stand load [0.29, 0.25, 0.24, 0.22] slip 0.040 herr 1.1 planted0.36turn [0.19, 0.132]
+flat  rl_weak v8p: all 0.3 h0.12:1.3 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.95 side:0.85 turn:0.87 turn_r:0.79 | stand load [0.27, 0.26, 0.24, 0.22] slip 0.040 herr 1.1 planted0.36turn [0.323, 0.203]
+flat  rl_weak v8dc: all 0.0 h0.12:0.0 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.84 side:0.81 turn:0.75 turn_r:0.77 | stand load [0.28, 0.23, 0.25, 0.23] slip 0.038 herr 1.0 planted0.36turn [0.149, 0.254]
+flat  rl_weak v8dp: all 0.0 h0.12:0.0 h0.2:0.0 h0.28:0.0 h0.36:0.0 | track forward:0.87 side:0.75 turn:0.77 turn_r:0.72 | stand load [0.27, 0.23, 0.25, 0.25] slip 0.039 herr 0.9 planted0.36turn [0.167, 0.322]
+rough clean   v7c: all 9.8 h0.12:27.5 h0.2:5.9 h0.28:1.6 h0.36:4.1 | track forward:0.90 side:0.76 turn:0.86 turn_r:0.90 | stand load [0.28, 0.29, 0.21, 0.21] slip 0.042 herr 0.9 planted0.36turn [0.081, 0.15]
+      by terrain, h 0.12: {'flat': [54, 0.074], 'stairs': [67, 0.254], 'stairs_inv': [47, 0.213], 'holes': [36, 0.306], 'slope': [42, 0.167], 'slope_inv': [28, 0.214], 'rough': [46, 0.717]}
+rough clean   v8c: all 6.3 h0.12:19.7 h0.2:2.8 h0.28:1.9 h0.36:0.9 | track forward:0.93 side:0.77 turn:0.80 turn_r:0.83 | stand load [0.29, 0.25, 0.24, 0.22] slip 0.042 herr 1.2 planted0.36turn [0.216, 0.137]
+      by terrain, h 0.12: {'flat': [54, 0.0], 'stairs': [67, 0.119], 'stairs_inv': [47, 0.213], 'holes': [36, 0.333], 'slope': [42, 0.071], 'slope_inv': [28, 0.107], 'rough': [46, 0.587]}
+rough clean   v8p: all 5.1 h0.12:15.6 h0.2:3.1 h0.28:0.9 h0.36:0.6 | track forward:0.94 side:0.78 turn:0.85 turn_r:0.81 | stand load [0.27, 0.26, 0.25, 0.21] slip 0.042 herr 1.2 planted0.36turn [0.302, 0.191]
+      by terrain, h 0.12: {'flat': [54, 0.0], 'stairs': [67, 0.194], 'stairs_inv': [47, 0.106], 'holes': [36, 0.194], 'slope': [42, 0.024], 'slope_inv': [28, 0.036], 'rough': [46, 0.5]}
+rough clean   v8dc: all 5.5 h0.12:15.3 h0.2:3.7 h0.28:2.2 h0.36:0.9 | track forward:0.83 side:0.74 turn:0.70 turn_r:0.79 | stand load [0.28, 0.24, 0.25, 0.23] slip 0.040 herr 1.1 planted0.36turn [0.18, 0.306]
+      by terrain, h 0.12: {'flat': [54, 0.0], 'stairs': [67, 0.179], 'stairs_inv': [47, 0.17], 'holes': [36, 0.306], 'slope': [42, 0.0], 'slope_inv': [28, 0.036], 'rough': [46, 0.37]}
+rough clean   v8dp: all 4.8 h0.12:14.1 h0.2:2.8 h0.28:2.5 h0.36:0.0 | track forward:0.86 side:0.68 turn:0.72 turn_r:0.72 | stand load [0.27, 0.23, 0.25, 0.24] slip 0.040 herr 1.1 planted0.36turn [0.18, 0.351]
+      by terrain, h 0.12: {'flat': [54, 0.0], 'stairs': [67, 0.179], 'stairs_inv': [47, 0.149], 'holes': [36, 0.194], 'slope': [42, 0.0], 'slope_inv': [28, 0.036], 'rough': [46, 0.391]}
+rough rl_weak v7c: all 9.4 h0.12:25.9 h0.2:4.4 h0.28:3.4 h0.36:4.1 | track forward:0.88 side:0.75 turn:0.86 turn_r:0.90 | stand load [0.28, 0.3, 0.21, 0.21] slip 0.043 herr 0.9 planted0.36turn [0.079, 0.149]
+      by terrain, h 0.12: {'flat': [54, 0.093], 'stairs': [67, 0.254], 'stairs_inv': [47, 0.191], 'holes': [36, 0.389], 'slope': [42, 0.143], 'slope_inv': [28, 0.179], 'rough': [46, 0.587]}
+rough rl_weak v8c: all 6.1 h0.12:19.1 h0.2:3.4 h0.28:1.6 h0.36:0.3 | track forward:0.93 side:0.76 turn:0.81 turn_r:0.83 | stand load [0.28, 0.25, 0.25, 0.22] slip 0.042 herr 1.2 planted0.36turn [0.207, 0.143]
+      by terrain, h 0.12: {'flat': [54, 0.019], 'stairs': [67, 0.179], 'stairs_inv': [47, 0.17], 'holes': [36, 0.25], 'slope': [42, 0.048], 'slope_inv': [28, 0.107], 'rough': [46, 0.565]}
+rough rl_weak v8p: all 5.7 h0.12:17.8 h0.2:2.2 h0.28:2.2 h0.36:0.6 | track forward:0.93 side:0.78 turn:0.84 turn_r:0.80 | stand load [0.28, 0.25, 0.25, 0.22] slip 0.042 herr 1.2 planted0.36turn [0.315, 0.2]
+      by terrain, h 0.12: {'flat': [54, 0.019], 'stairs': [67, 0.164], 'stairs_inv': [47, 0.17], 'holes': [36, 0.306], 'slope': [42, 0.024], 'slope_inv': [28, 0.071], 'rough': [46, 0.5]}
+rough rl_weak v8dc: all 6.3 h0.12:18.4 h0.2:3.1 h0.28:2.8 h0.36:0.9 | track forward:0.83 side:0.74 turn:0.71 turn_r:0.78 | stand load [0.28, 0.24, 0.25, 0.23] slip 0.040 herr 1.1 planted0.36turn [0.152, 0.279]
+      by terrain, h 0.12: {'flat': [54, 0.0], 'stairs': [67, 0.194], 'stairs_inv': [47, 0.191], 'holes': [36, 0.333], 'slope': [42, 0.0], 'slope_inv': [28, 0.036], 'rough': [46, 0.522]}
+rough rl_weak v8dp: all 5.1 h0.12:14.7 h0.2:3.7 h0.28:1.9 h0.36:0.0 | track forward:0.85 side:0.67 turn:0.73 turn_r:0.72 | stand load [0.27, 0.23, 0.25, 0.25] slip 0.040 herr 1.1 planted0.36turn [0.188, 0.335]
+      by terrain, h 0.12: {'flat': [54, 0.0], 'stairs': [67, 0.179], 'stairs_inv': [47, 0.191], 'holes': [36, 0.222], 'slope': [42, 0.0], 'slope_inv': [28, 0.071], 'rough': [46, 0.348]}
+== push v7c: cells 40 mean fell_after_push 0.0 % max 0.0 %
+== push v8c: cells 40 mean fell_after_push 0.0 % max 0.0 %
+== push v8p: cells 40 mean fell_after_push 0.0 % max 0.0 %
+== push v8dc: cells 40 mean fell_after_push 0.0 % max 0.0 %
+== push v8dp: cells 40 mean fell_after_push 0.0 % max 0.0 %
+== reversal v7c: cells 14 mean fell_after_switch 0.0 % max 0.0 %
+== reversal v8c: cells 14 mean fell_after_switch 0.0 % max 0.0 %
+== reversal v8p: cells 14 mean fell_after_switch 0.0 % max 0.0 %
+== reversal v8dc: cells 14 mean fell_after_switch 0.0 % max 0.0 %
+== reversal v8dp: cells 14 mean fell_after_switch 0.0 % max 0.0 %
+== stairs [finished, fell]
+case                      diag_v8b_teacher_d20        v8d_teacher_d20                    v7c                    v8c                   v8dc                    v8p                   v8dp
+stairs_down_0.10_0.30                   97 / 0                 76 / 0                76 / 24                 88 / 0                 92 / 0                 91 / 0                 68 / 0
+stairs_up_0.10_0.30                    100 / 0                100 / 0                0 / 100                49 / 51                 96 / 4                 93 / 7                100 / 0
+stairs_down_0.12_0.30                   88 / 0                 44 / 0                51 / 49                 77 / 2                 93 / 0                 77 / 1                 34 / 0
+stairs_up_0.12_0.30                     92 / 8                100 / 0                0 / 100                10 / 90                56 / 44                80 / 20                 96 / 4
+stairs_down_0.14_0.30                   76 / 2                  5 / 0                26 / 74                69 / 14                 83 / 2                 79 / 5                 14 / 0
+stairs_up_0.14_0.30                    86 / 14                 98 / 1                0 / 100                0 / 100                12 / 88                60 / 40                81 / 19
+stairs_down_0.16_0.30                   53 / 2                  0 / 1                19 / 81                53 / 38                57 / 10                52 / 17                  4 / 1
+stairs_up_0.16_0.30                    69 / 31                 91 / 6                0 / 100                0 / 100                 2 / 98                42 / 58                70 / 30
+stairs_down_0.16_0.26                   38 / 5                  0 / 1                15 / 85                47 / 44                38 / 20                56 / 20                  8 / 4
+stairs_up_0.16_0.26                    64 / 36                 86 / 7                0 / 100                0 / 100                0 / 100                29 / 71                65 / 30
+stairs_down_0.18_0.30                   40 / 9                  0 / 4                17 / 83                32 / 66                43 / 23                45 / 32                  4 / 7
+stairs_up_0.18_0.30                    48 / 52                84 / 12                0 / 100                0 / 100                0 / 100                22 / 78                33 / 66
+stairs_down_0.18_0.26                  35 / 27                 1 / 10                 8 / 92                31 / 67                27 / 49                29 / 52                 6 / 16
+stairs_up_0.18_0.26                    58 / 42                82 / 12                0 / 100                0 / 100                0 / 100                15 / 85                45 / 51
+stairs_down_0.20_0.30                  17 / 38                 0 / 15                 5 / 95                23 / 77                17 / 56                14 / 75                 6 / 31
+stairs_up_0.20_0.30                    34 / 66                75 / 20                0 / 100                0 / 100                0 / 100                 5 / 95                 7 / 92
+ramp_down_10                           100 / 0                100 / 0                100 / 0                100 / 0                100 / 0                100 / 0                100 / 0
+ramp_up_10                             100 / 0                100 / 0                100 / 0                100 / 0                100 / 0                100 / 0                100 / 0
+ramp_down_15                           100 / 0                100 / 0                 97 / 3                100 / 0                 99 / 0                100 / 0                100 / 0
+ramp_up_15                              99 / 1                100 / 0                 99 / 1                100 / 0                100 / 0                 99 / 1                100 / 0
+ramp_down_20                           100 / 0                100 / 0                83 / 17                100 / 0                100 / 0                100 / 0                 98 / 0
+ramp_up_20                             100 / 0                100 / 0                68 / 27                 97 / 3                100 / 0                 96 / 4                100 / 0
+ramp_down_25                           100 / 0                 99 / 1                59 / 41                 98 / 2                100 / 0                 98 / 2                 96 / 1
+ramp_up_25                             81 / 19                100 / 0                 2 / 94                38 / 62                 91 / 5                52 / 43                 96 / 2
+ramp_down_30                           80 / 20                80 / 19                40 / 60                78 / 22                69 / 21                80 / 20                62 / 32
+ramp_up_30                              2 / 93                45 / 18                0 / 100                0 / 100                 7 / 83                 0 / 94                19 / 44
+case                     v8b_teacher_vx08_h034          v7c_vx08_h034          v8c_vx08_h034          v8p_vx08_h034         v8dc_vx08_h034         v8dp_vx08_h034
+stairs_down_0.10_0.30                  100 / 0                58 / 42                 98 / 2                 98 / 2                100 / 0                100 / 0
+stairs_up_0.10_0.30                    100 / 0                0 / 100                64 / 36                 95 / 5                 92 / 8                 95 / 5
+stairs_down_0.12_0.30                  100 / 0                34 / 66                88 / 12                 97 / 3                 98 / 2                100 / 0
+stairs_up_0.12_0.30                    100 / 0                0 / 100                 9 / 91                86 / 14                64 / 36                 95 / 5
+stairs_down_0.14_0.30                  100 / 0                12 / 88                70 / 30                89 / 11                 97 / 3                 98 / 2
+stairs_up_0.14_0.30                    100 / 0                0 / 100                 2 / 98                56 / 44                 9 / 91                84 / 16
+stairs_down_0.16_0.30                  100 / 0                22 / 78                59 / 41                62 / 38                88 / 12                 95 / 2
+stairs_up_0.16_0.30                    100 / 0                0 / 100                0 / 100                23 / 77                 3 / 97                83 / 17
+stairs_down_0.16_0.26                   98 / 2                12 / 88                36 / 64                53 / 47                78 / 22                 78 / 9
+stairs_up_0.16_0.26                     98 / 2                0 / 100                0 / 100                27 / 73                 2 / 98                69 / 31
+stairs_down_0.18_0.30                  100 / 0                16 / 84                28 / 72                55 / 45                80 / 20                 64 / 8
+stairs_up_0.18_0.30                     95 / 5                0 / 100                0 / 100                19 / 81                 2 / 98                64 / 36
+stairs_down_0.18_0.26                  89 / 11                16 / 84                36 / 64                30 / 70                61 / 39                52 / 22
+stairs_up_0.18_0.26                    86 / 14                0 / 100                0 / 100                 2 / 98                0 / 100                36 / 64
+stairs_down_0.20_0.30                   97 / 2                 6 / 94                20 / 80                17 / 83                42 / 58                48 / 23
+stairs_up_0.20_0.30                     92 / 8                0 / 100                0 / 100                12 / 88                0 / 100                25 / 73
+ramp_down_10                           100 / 0                100 / 0                100 / 0                100 / 0                100 / 0                100 / 0
+ramp_up_10                             100 / 0                 98 / 2                100 / 0                100 / 0                100 / 0                100 / 0
+ramp_down_15                           100 / 0                 95 / 5                100 / 0                100 / 0                100 / 0                100 / 0
+ramp_up_15                             100 / 0                 94 / 6                100 / 0                100 / 0                100 / 0                100 / 0
+ramp_down_20                           100 / 0                58 / 42                100 / 0                 95 / 5                100 / 0                100 / 0
+ramp_up_20                             100 / 0                52 / 48                 95 / 5                 97 / 3                 98 / 2                100 / 0
+ramp_down_25                           100 / 0                56 / 44                 94 / 6                88 / 12                 98 / 2                 98 / 2
+ramp_up_25                             100 / 0                 0 / 98                36 / 64                47 / 50                 89 / 6                 92 / 6
+ramp_down_30                            95 / 5                33 / 67                67 / 33                73 / 27                84 / 16                77 / 23
+ramp_up_30                             84 / 16                0 / 100                0 / 100                 0 / 98                 6 / 91                19 / 62
