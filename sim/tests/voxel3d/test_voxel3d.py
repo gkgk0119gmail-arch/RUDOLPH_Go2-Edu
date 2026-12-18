@@ -268,3 +268,23 @@ def test_no_way_down_the_side_of_a_stair_or_stage():
             assert n >= 0
             q = p[np.isfinite(dijkstra(G, indices=n))]
             assert len(q) > 40 and q[:, 2].min() > h - 0.12, (h, seed)
+
+
+def test_corner_of_ramp_and_stage_is_rim():
+    """Where a ramp (x < 5) meets a wider stage, no standable cell centre hangs over the corner."""
+    n, d = 16, 0.12
+    for off in (0.0, 0.05, 0.11, 0.15):
+        ramp = [(4, 1 + off + i * d, 0, 5, 1 + off + (i + 1) * d, (i + 1) * 0.035) for i in range(n)]
+        y1 = 1 + off + n * d
+        w = box_world([(0, 0, -0.2, 10, 8, 0)] + ramp + [(2, y1, 0, 8, 7, n * 0.035)], [0] * (n + 2))
+        m, rng = V.VoxelMap(min_scans=1), np.random.default_rng(0)
+        for x, y, yaw in [(4.5, q, math.pi / 2) for q in np.arange(0.4, 4.6, 0.15)] + [(6.5, q, 1.6) for q in np.arange(.5, 2, .2)]:
+            z = w.support(x, y, 0.6)
+            s = lidar.scan(w, (x, y, z, yaw, w.pitch(x, y, z, yaw)), rng=rng)
+            m.add_scan(s["xyz"], s["origin"])
+            if x < 5:
+                m.add_pose(x, y, z)
+        p = m.layer().node_xyz()
+        up = p[(p[:, 2] > 0.4) & (p[:, 0] > 2) & (p[:, 0] < 8)]
+        bad = [q for q in up if w.support(q[0], q[1], q[2] + 0.1) < q[2] - 0.3]
+        assert len(up) > 100 and not bad, (off, np.round(bad, 2))

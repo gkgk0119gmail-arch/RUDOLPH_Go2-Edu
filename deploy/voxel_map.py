@@ -529,6 +529,14 @@ class Layer:
             near = ((zi[:, a, b] >= 0) & (np.abs(zi[:, a, b] - zz[None, :]) <= tol)).any(0)
             # an obstacle the body cannot pass under keeps the robot in; one overhead does not
             rim |= ~near & ~(nxt[a, b, np.minimum(zz + 1, Z - 1)] <= zz + int(GAP_CROUCH / zres))
+        # diagonal neighbours count when a drop was seen there (the corner where a ramp meets a stage: the cell is only
+        # partly covered and its centre may hang over the side)
+        for dx, dy in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            a, b = np.clip(ii + dx, 0, X - 1), np.clip(jj + dy, 0, Y - 1)
+            v = zi[:, a, b]
+            near = ((v >= 0) & (np.abs(v - zz[None, :]) <= tol)).any(0)
+            drop = ((v >= 0) & (v < zz[None, :] - tol)).any(0) | free[a, b, np.maximum(zz - 2, 0)]
+            rim |= ~near & drop & ~(nxt[a, b, np.minimum(zz + 1, Z - 1)] <= zz + int(GAP_CROUCH / zres))
         rim |= self._side_face(zz, ii, jj, fine)
         cls[((cls == FREE) | (cls == CREEP)) & rim & ~trail_here] = RIM
         cls[((cls == FREE) | (cls == CREEP) | (cls == RIM)) & (ufrac > pending_frac) & ~trail_here & ~on_patch] = PENDING
