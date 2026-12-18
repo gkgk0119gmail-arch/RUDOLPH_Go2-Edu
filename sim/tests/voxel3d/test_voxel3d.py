@@ -1,0 +1,197 @@
+"""Voxel map, glass detector, per-floor belief and planner on small scenes (python -m pytest tests/voxel3d, CPU)."""
+import itertools
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+SIM = Path(__file__).resolve().parents[2]
+for p in (SIM, SIM.parent / "deploy"):
+    sys.path.insert(0, str(p))
+pytest.importorskip("open3d")
+
+import glass as G  # noqa: E402
+import voxel_map as V  # noqa: E402
+from clue.belief3d import Belief3D, Levels  # noqa: E402
+from voxel3d import lidar, world as W  # noqa: E402
+from voxel_planner import VoxelPlanner, tour_dp  # noqa: E402
+
+
+def box_world(boxes, mats, start=(2.0, 3.0, 0.0, 0.0), floor=1):
+    return W.World(np.array(boxes, float), np.array(mats), np.full(len(mats), 0.5), start, floor, [], [], [])
+
+
+ROOM = [(0, 0, -0.2, 10, 6, 0), (0, -.1, 0, 10, 0, 2.5), (0, 6, 0, 10, 6.1, 2.5), (-.1, 0, 0, 0, 6, 2.5),
+        (10, 0, 0, 10.1, 6, 2.5)]
+
+
+def drive(w, xs, y=3.0, z=0.0, det=None, mode="strongest", kf=False, seed=0):
+    m, rng = V.VoxelMap(min_scans=1), np.random.default_rng(seed)
+    for n, x in enumerate(xs):
+        s = lidar.scan(w, (x, y, z, 0.0), mode=mode, rng=rng)
+        m.add_pose(x, y, z)
+        k = (n // 4, (xs[n // 4 * 4], y, z, 0.0)) if kf else (None, None)
+        if det is None:
+            m.add_scan(s["xyz"], s["origin"], *k)
+        else:
+            det.process(m, s["xyz"], s["intensity"], s["ring"], s["az"], s["ret"], s["origin"], z, *k)
+    return m
+
+
+def reach(L, x, y, z):
+    from scipy.sparse.csgraph import dijkstra
+    n = L.nearest_node(x, y, z)
+    assert n >= 0
+    return L.node_xyz()[np.isfinite(dijkstra(L.G, indices=n))]
+
+
+def test_edge_is_not_reachable():
+    """A slab that ends at x = 6 with nothing behind: no reachable cell centre beyond the edge."""
+    w = box_world([(0, 0, 2.8, 6, 6, 3.0), (-9, -9, -.2, 20, 15, 0)], [0, 0])
+    L = drive(w, np.arange(2, 5.6, 0.3), z=3.0).layer()
+    p = reach(L, 5.0, 3.0, 3.0)
+    assert len(p) > 200 and p[:, 0].max() < 6.0 and p[:, 2].min() > 2.8
+
+
+def test_crawl_gap_is_creep_and_low_gap_blocks():
+    for gap, cls in ((0.42, V.CREEP), (0.20, V.BLOCK)):
+        w = box_world(ROOM + [(5, 0, gap, 5.4, 6, gap + 0.4)], [0] * 6)
+        L = drive(w, np.arange(2, 4.2, 0.3)).layer()
+        i, j = L.col(5.2, 3.0)
+        c = [int(L.cls[l, i, j]) for l in range(4) if L.zi[l, i, j] >= 0 and abs((L.zi[l, i, j] + L.org[2] + 1) * .05) < .11]
+        assert c and c[0] == cls
+
+
+def test_stairs_join_two_floors():
+    n, h, t = 10, 0.16, 0.30
+    st = [(5 + i * t, 2, -.05, 5 + (i + 1) * t, 4, (i + 1) * h) for i in range(n)]
+    top = n * h
+    w = box_world([(0, 0, -0.2, 14, 6, 0)] + st + [(5 + n * t, 0, top - .2, 14, 6, top)], [0] * (n + 2))
+    m, rng, z = V.VoxelMap(min_scans=1), np.random.default_rng(0), 0.0
+    for x in np.arange(2, 10, 0.2):
+        z = w.support(x, 3.0, z)
+        s = lidar.scan(w, (x, 3.0, z, 0.0), rng=rng)
+        m.add_scan(s["xyz"], s["origin"])
+        m.add_pose(x, 3.0, z)
+    p = reach(m.layer(), 2.0, 3.0, 0.0)
+    assert p[:, 2].max() > top - 0.1
+
+
+def test_glass_found_sign_ignored():
+    pane = (6, 0, 0, 6.02, 6, 2.5)
+    sign = (3.0, 5.98, 0.3, 3.6, 5.99, 1.8)
+    w = box_world(ROOM + [pane, sign], [0] * 5 + [W.GLASS, W.SIGN])
+    det = G.GlassDetector()
+    m = drive(w, np.arange(2, 4.5, 0.3), det=det)
+    p, g = m.occupied_points()
+    assert g.sum() > 20 and (np.abs(p[g][:, 0] - 6.0) < 0.15).all()
+    L = m.layer()                    # only what faced the robot is known to be glass: nothing to walk through there
+    i, _ = L.col(6.01, 3.0)
+    for y in np.arange(2.5, 3.6, 0.2):
+        assert (L.nid[:, i, L.col(6.01, y)[1]] < 0).all()
+
+
+def test_open_door_beside_glass_stays_open():
+    w = box_world(ROOM + [(6, 0, 0, 6.02, 2.4, 2.5), (6, 3.6, 0, 6.02, 6, 2.5)], [0] * 5 + [W.GLASS] * 2)
+    m = drive(w, np.arange(2, 5.6, 0.3), det=G.GlassDetector(), mode="dual")
+    assert reach(m.layer(), 4.0, 3.0, 0.0)[:, 0].max() > 7.0
+
+
+def test_bump_detector_and_mark():
+    b = G.BumpDetector()
+    assert all(b.update(t, 0.5, 0, 0.35, 0) is None for t in np.arange(0, 3, 0.1))      # 0.7 x command is normal
+    hit = [b.update(t, 0.5, 0, 0.02, 0) for t in np.arange(3, 4, 0.1)]
+    assert sum(h is not None for h in hit) == 1
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(2, 4.1, 0.3))
+    assert reach(m.layer(), 4, 3, 0)[:, 0].max() > 8
+    m.add_bump(4, 3, 0, 0)
+    s = lidar.scan(w, (4, 3, 0, 0))
+    m.add_scan(s["xyz"], s["origin"])                                # carving does not clear it
+    i, j = m.layer().col(4.5, 3)
+    assert m.layer().occ[i, j].sum() >= 8
+
+
+def test_loop_closure_rebuild():
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(2, 8, 0.3), kf=True)
+    before = {tuple(v) for v in np.round(m.occupied_points()[0], 2)}
+    poses = {k: e["pose"] for k, e in m.kf.items()}
+    assert not m.maybe_rebuild(poses)
+    assert m.maybe_rebuild({k: (p[0] + 1.0, p[1], p[2], p[3]) for k, p in poses.items()})
+    after = {tuple(v) for v in np.round(m.occupied_points()[0] - [1.0, 0, 0], 2)}
+    assert len(before & after) > 0.8 * len(before)
+
+
+def test_vertical_lock():
+    w = box_world(ROOM, [0] * 5)
+    m, rng = drive(w, np.arange(2, 6, 0.3)), np.random.default_rng(1)
+    L, lock = m.layer(), V.VerticalLock()
+    for _ in range(20):
+        s = lidar.scan(w, (4, 3, 0, 0), rng=rng)
+        lock.correct(L, s["xyz"] + [0, 0, 0.06 + lock.off], 4, 3, 0.06 + lock.off)
+    assert abs(0.06 + lock.off) < 0.04           # heights in the map are 0.05 m voxels
+
+
+def test_tour_dp_is_optimal():
+    rng = np.random.default_rng(0)
+    for _ in range(10):
+        n = 5
+        st, T, w = rng.uniform(1, 20, n), rng.uniform(1, 20, (n, n)), rng.uniform(0, 1, n)
+
+        def cost(q):
+            t, J = st[q[0]], w[q[0]] * st[q[0]]
+            for a, b in zip(q[:-1], q[1:]):
+                t += T[a, b]
+                J += w[b] * t
+            return J
+        seq, c = tour_dp(st, T, w)
+        assert abs(cost(seq) - c) < 1e-9 and abs(c - min(map(cost, itertools.permutations(range(n))))) < 1e-9
+
+
+def test_levels_and_floor_clues():
+    lv = Levels(0.0, start_floor=2)
+    assert lv.update(np.full(200, 0.5)) == [] and lv.update(np.full(200, 3.1)) == [3] and lv.update(np.full(200, -2.9)) == [1]
+    assert list(lv.floor_of([0.2, 1.4, 1.8, -2.0])) == [2, 2, 3, 1]
+    b = Belief3D((0, 0), 0.0, start_floor=1)
+    c = dict(direction_deg=0, distance_m=10.0, certainty="high", count=1)
+    k = b.add_clue({**c, "floor_rel": 1}, 0, 0, 0.0, 1)
+    assert b.clues[k]["target_floor"] == 2 and b.pools()[0][1:] == (0.9, 2)
+    assert abs(b.beliefs()[0][1].sum() - 0.1) < 1e-6                  # the rest of the mass waits in the pool
+    b.levels.add(3.0)
+    b.sync_floors()
+    m = b.beliefs()[0][1]
+    assert b.pools() == [] and m[1].sum() > 0.85
+    ij = np.argwhere(m[1] > m[1].max() * 0.5).mean(0)
+    assert abs((ij[0] + b.g0[0]) * 0.2 - 10) < 2 and abs((ij[1] + b.g0[1]) * 0.2) < 1       # 10 m ahead (+x)
+    flat = Belief3D((0, 0), 0.0, use_floor=False)
+    flat.add_clue({**c, "floor": 2}, 0, 0, 0.0, 1)
+    assert flat.pools() == []
+
+
+def test_spread_only_through_stairs():
+    b = Belief3D((0, 0), 0.0, size_m=12.0)
+    b.levels.add(3.0)
+    b.sync_floors()
+    b.add_clue(dict(direction_deg=0, distance_m=3.0, floor=1, certainty="high"), 0, 0, 0.0, 1)
+    b.spread(1.0, 0.0)
+    m0 = b.post[0][1].sum()
+    b.spread(60.0, 0.1)
+    assert abs(b.post[0][1].sum() - m0) < 1e-9 and abs(b.post[0].sum() - 1) < 1e-9
+    i, j = np.unravel_index(b.post[0][0].argmax(), b.post[0][0].shape)
+    for _ in range(50):
+        b.spread(1.0, 0.1, links=[((0, i, j), (1, i, j))])
+    assert b.post[0][1].sum() > m0 + 1e-4 and abs(b.post[0].sum() - 1) < 1e-9
+
+
+def test_goal_is_never_behind_glass_or_edge():
+    pane = (6, 0, 0, 6.02, 6, 2.5)
+    w = box_world(ROOM + [pane], [0] * 5 + [W.GLASS])
+    m = drive(w, np.arange(2, 5, 0.3), det=G.GlassDetector())
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    P.update_map(m, (4.7, 3, 0, 0))
+    g, path = P.next_goal((4.7, 3, 0, 0), 0.0)
+    assert g is not None and path[:, 0].max() < 6.0
+    assert math.hypot(path[0][0] - 4.7, path[0][1] - 3) < 0.6

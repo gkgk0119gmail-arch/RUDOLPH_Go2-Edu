@@ -220,13 +220,12 @@ class VoxelPlanner:
         G = np.bincount(own[sel], minlength=n).astype(float)
         M = np.zeros(n)
         bl = b.beliefs()
-        lost = 0.0                                                    # clue mass no goal leads to
         for w, m in bl:
             mk = np.bincount(own[sel], weights=m[:, c["ws"][0], c["ws"][1]][sel], minlength=n)
             M += w * mk
         rest = max(sum(f is None for f in b.found) - len(bl), 0) + sum(1 - w for w, _ in bl)
         gsh = G / max(G.sum(), 1e-9)
-        E = self.a * rest * gsh + M + lost
+        E = self.a * rest * gsh + M
         # pooled clues: goals on the way to that floor (off every floor height, in the right direction)
         here = int(b.levels.floor_of(pose[2]))
         for w, p, tf in b.pools():
@@ -237,12 +236,15 @@ class VoxelPlanner:
             stair &= (np.abs(z - lv) > 0.4) | (np.array([b.floors[f] for f in c["floor"]]) != here)
             E += w * p * (stair / stair.sum() if stair.any() else gsh)
         self.exclude = [(q, u) for q, u in self.exclude if u > t]
+        skip = np.zeros(n, bool)                                      # not even as the stop of a cluster beside it
         for q, _ in self.exclude:
-            E[np.linalg.norm(c["xyz"] - np.asarray(q)[None], axis=1) < 0.7] = 0.0
+            skip |= np.linalg.norm(c["xyz"] - np.asarray(q)[None], axis=1) < 0.7
         C = d[c["node"]]
         # clusters (same floor, within cluster_m)
         cl = []
         for i in np.argsort(C):
+            if skip[i]:
+                continue
             for k in cl:
                 if c["floor"][k["rep"]] == c["floor"][i] and \
                         np.linalg.norm(c["xyz"][k["rep"]] - c["xyz"][i]) <= self.cluster_m:
