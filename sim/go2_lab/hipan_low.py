@@ -588,6 +588,136 @@ class HipanLowV7EnvCfg(HipanLowV6EnvCfg):
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET)})
 
 
+# --------------------------------------------------------------------------------------------- V8: building stairs + ramps
+STAIR_TERRAINS = ("stairs_down", "stairs_up", "stairs_down_n", "stairs_up_n")
+SLOPE_TERRAINS = ("slope", "slope_inv")
+# command shaping on stair / ramp columns: share of straight-walking commands, min body height, max |roll|
+V8_CMD = dict(straight=0.7, stairs_h_min=0.25, slope_h_min=0.18, stairs_roll_max=0.1, slope_roll_max=0.2)
+
+
+def terrain_kind_mask(env, names) -> torch.Tensor:
+    """[N] bool: the robot's terrain column is one of the sub-terrains ``names`` (curriculum generator: columns are
+    assigned to sub-terrains by cumulative proportion, as in TerrainGenerator._generate_curriculum_terrains)."""
+    key = ("_hipan_kind", tuple(names))
+    cache = env.__dict__.setdefault("_hipan_kind_cache", {})
+    if key in cache:
+        return cache[key]
+    tg = env.cfg.scene.terrain.terrain_generator
+    terr = env.scene.terrain
+    if tg is None or getattr(terr, "terrain_types", None) is None:
+        out = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    else:
+        sub = list(tg.sub_terrains)
+        prop = torch.tensor([c.proportion for c in tg.sub_terrains.values()], dtype=torch.float64).cumsum(0)
+        prop = prop / prop[-1]
+        col = terr.terrain_types.detach().cpu().double()
+        tid = torch.searchsorted(prop, col / tg.num_cols + 0.001, right=True).clamp(max=len(sub) - 1)
+        want = torch.tensor([n in names for n in sub])
+        out = want[tid].to(env.device)
+    cache[key] = out
+    return out
+
+
+class StairVelocityCommand(mdp.UniformVelocityCommand):
+    """Uniform velocity command; on stair / ramp columns most commands walk straight (vx forward or backward, small
+    vy / wz) so that flights are actually climbed and descended instead of wandered around."""
+
+    def _resample_command(self, env_ids):
+        super()._resample_command(env_ids)
+        ids = torch.arange(self.num_envs, device=self.device)[env_ids]
+        env = self._env
+        m = terrain_kind_mask(env, STAIR_TERRAINS + SLOPE_TERRAINS)[ids]
+        m &= torch.rand(len(ids), device=self.device) < V8_CMD["straight"]
+        if not m.any():
+            return
+        ids = ids[m]
+        k = len(ids)
+        r = lambda a, b: torch.empty(k, device=self.device).uniform_(a, b)  # noqa: E731
+        back = torch.rand(k, device=self.device) < 0.25
+        vx = torch.where(back, r(-0.6, -0.2), r(0.2, 1.0))
+        self.vel_command_b[ids, 0] = vx
+        self.vel_command_b[ids, 1] = r(-0.15, 0.15)
+        self.vel_command_b[ids, 2] = r(-0.3, 0.3)
+        self.is_standing_env[ids] = False
+
+
+def _clamp_on_terrain(term, env_ids, names, lo=None, absmax=None):
+    ids = torch.arange(term.num_envs, device=term.device)[env_ids]
+    m = terrain_kind_mask(term._env, names)[ids]
+    if not m.any():
+        return
+    ids = ids[m]
+    if lo is not None:
+        term.target[ids, 0] = term.target[ids, 0].clamp(min=lo)
+    if absmax is not None:
+        term.target[ids, 0] = term.target[ids, 0].clamp(-absmax, absmax)
+
+
+from .crouch import BodyHeightCommand  # noqa: E402
+
+
+class StairHeightCommand(BodyHeightCommand):
+    """Body height command; on stairs at least ``stairs_min`` (a crouched body has no room to lift the feet over a
+    0.18 m riser), on ramps at least ``slope_min``."""
+
+    def _resample_command(self, env_ids):
+        super()._resample_command(env_ids)
+        _clamp_on_terrain(self, env_ids, STAIR_TERRAINS, lo=V8_CMD["stairs_h_min"])
+        _clamp_on_terrain(self, env_ids, SLOPE_TERRAINS, lo=V8_CMD["slope_h_min"])
+
+
+class StairRollCommand(RollCommand):
+    def _resample_command(self, env_ids):
+        super()._resample_command(env_ids)
+        _clamp_on_terrain(self, env_ids, STAIR_TERRAINS, absmax=V8_CMD["stairs_roll_max"])
+        _clamp_on_terrain(self, env_ids, SLOPE_TERRAINS, absmax=V8_CMD["slope_roll_max"])
+
+
+def feet_stumble(env, sensor_cfg: SceneEntityCfg, ratio: float = 4.0):
+    """Penalty: number of feet whose horizontal contact force exceeds ``ratio`` x the vertical one (toe hitting a
+    stair riser / nosing instead of stepping on the tread)."""
+    f = _t(env.scene.sensors[sensor_cfg.name].data.net_forces_w)[:, sensor_cfg.body_ids]
+    return (f[..., :2].norm(dim=-1) > ratio * f[..., 2].abs().clamp(min=1.0)).float().sum(1)
+
+
+def v8_sub_terrains():
+    """Building stairs (riser 0.04 -> 0.20 m over the 10 curriculum rows, i.e. ~0.13 m at row 5, ~0.18 m at row 8),
+    two treads (0.30 / 0.26 m), ~9-step flights between a 1.5 m landing and the flat border; ramps up to 0.6 (31 deg);
+    the old flat / rough / holes mix for posture work."""
+    st = dict(step_height_range=(0.04, 0.20), platform_width=1.5, border_width=0.5)
+    return {
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.15),
+        "rough": terrain_gen.HfRandomUniformTerrainCfg(proportion=0.10, noise_range=(0.01, 0.06), noise_step=0.01,
+                                                       border_width=0.25),
+        "holes": terrain_gen.MeshGapTerrainCfg(proportion=0.05, gap_width_range=(0.05, 0.2), platform_width=2.5),
+        "slope": terrain_gen.HfPyramidSlopedTerrainCfg(proportion=0.10, slope_range=(0.0, 0.6), platform_width=2.0,
+                                                       border_width=0.25),
+        "slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(proportion=0.10, slope_range=(0.0, 0.6),
+                                                                   platform_width=2.0, border_width=0.25),
+        "stairs_down": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.15, step_width=0.30, **st),
+        "stairs_up": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.15, step_width=0.30, **st),
+        "stairs_down_n": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.10, step_width=0.26, **st),
+        "stairs_up_n": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.10, step_width=0.26, **st),
+    }
+
+
+@configclass
+class HipanLowV8EnvCfg(HipanLowV7EnvCfg):
+    """Fine-tune from teacher_v7: real building stairs (0.12-0.18 m risers, 0.26-0.30 m treads, 9-step flights) and
+    ramps up to 31 deg. Stair / ramp columns get mostly straight walking commands, height >= 0.25 m on stairs
+    (>= 0.18 on ramps), small roll; a toe-stumble penalty. All v7 reward terms unchanged."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator.sub_terrains = v8_sub_terrains()
+        self.scene.terrain.max_init_terrain_level = 3  # new, harder rows: start low and let the curriculum climb
+        self.commands.base_velocity.class_type = StairVelocityCommand
+        self.commands.base_height.class_type = StairHeightCommand
+        self.commands.base_roll.class_type = StairRollCommand
+        self.rewards.stumble = RewTerm(func=feet_stumble, weight=-0.5, params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET)})
+
+
 @configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):

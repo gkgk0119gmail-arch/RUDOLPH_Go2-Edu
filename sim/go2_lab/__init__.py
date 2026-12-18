@@ -20,6 +20,7 @@ _TASKS = {
     "Go2-HiPAN-Low-V5": ("hipan_low:HipanLowV5EnvCfg", "hipan_low:HipanLowPPORunnerCfg"),
     "Go2-HiPAN-Low-V6": ("hipan_low:HipanLowV6EnvCfg", "hipan_low:HipanLowPPORunnerCfg"),
     "Go2-HiPAN-Low-V7": ("hipan_low:HipanLowV7EnvCfg", "hipan_low:HipanLowPPORunnerCfg"),
+    "Go2-HiPAN-Low-V8": ("hipan_low:HipanLowV8EnvCfg", "hipan_low:HipanLowPPORunnerCfg"),
     "Go2-HiPAN-Low-Play": ("hipan_low:HipanLowEnvCfg_PLAY", "hipan_low:HipanLowPPORunnerCfg"),
     "Go2-HiPAN-Nav": ("hipan_nav:HipanNavEnvCfg", "hipan_nav:HipanNavPPORunnerCfg"),
     "Go2-HiPAN-Nav-Depth": ("hipan_nav:HipanNavEnvCfg_DEPTH", "hipan_nav:HipanNavPPORunnerCfg"),
