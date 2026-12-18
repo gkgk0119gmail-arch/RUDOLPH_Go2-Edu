@@ -60,6 +60,7 @@ class VoxelPlanner:
         self.cluster_m, self.max_clusters, self.t0, self.stuck_s, self.arrive = cluster_m, max_clusters, t0, stuck_s, arrive
         self.layer_kw = layer_kw or {}
         self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
+        self.gave_up = []
         self.info = {}
 
     # -- map ------------------------------------------------------------------------------------------------------
@@ -168,12 +169,10 @@ class VoxelPlanner:
         m = 10
         ws = (slice(max(self.win[0].start - m, 0), min(self.win[0].stop + m, b.n)),
               slice(max(self.win[1].start - m, 0), min(self.win[1].stop + m, b.n)))
-        kn = (b.known != FREE).any(0)                                 # trim the window to where anything is known
-        any_known = np.argwhere((b.known != UNK).any(0))
+        any_known = np.argwhere((b.known != UNK).any(0))              # trim the window to where anything is known
         if len(any_known):
             lo, hi = any_known.min(0) - m, any_known.max(0) + m + 1
             ws = (slice(max(lo[0], 0), min(hi[0], b.n)), slice(max(lo[1], 0), min(hi[1], b.n)))
-        del kn
         ow = open_[:, ws[0], ws[1]]
         F, H, W = ow.shape
         pas = ow.copy()
@@ -226,19 +225,22 @@ class VoxelPlanner:
         rest = max(sum(f is None for f in b.found) - len(bl), 0) + sum(1 - w for w, _ in bl)
         gsh = G / max(G.sum(), 1e-9)
         E = self.a * rest * gsh + M
+        self.exclude = [(q, u) for q, u in self.exclude if u > t]
+        skip = np.zeros(n, bool)                                      # not even as the stop of a cluster beside it
+        for q, _ in self.exclude:
+            skip |= np.linalg.norm(c["xyz"] - np.asarray(q)[None], axis=1) < 0.7
         # pooled clues: goals on the way to that floor (off every floor height, in the right direction)
         here = int(b.levels.floor_of(pose[2]))
         for w, p, tf in b.pools():
             up = np.sign(tf - here)
             z = c["xyz"][:, 2]
             lv = np.array([b.levels.z[b.floors[f]] for f in c["floor"]])
-            stair = (z - b.levels.z[here]) * up > 0.4
-            stair &= (np.abs(z - lv) > 0.4) | (np.array([b.floors[f] for f in c["floor"]]) != here)
-            E += w * p * (stair / stair.sum() if stair.any() else gsh)
-        self.exclude = [(q, u) for q, u in self.exclude if u > t]
-        skip = np.zeros(n, bool)                                      # not even as the stop of a cluster beside it
-        for q, _ in self.exclude:
-            skip |= np.linalg.norm(c["xyz"] - np.asarray(q)[None], axis=1) < 0.7
+            dz = (z - b.levels.z[here]) * up
+            stair = dz > 0.25
+            stair &= (np.abs(z - lv) > 0.25) | (np.array([b.floors[f] for f in c["floor"]]) != here)
+            # further up counts more, and steps that go on count more than a stage or a table-high landing
+            q = np.where(stair & ~skip, dz ** 2 * (1 + 4 * self._goes_on(c["node"], up)), 0.0)
+            E += w * p * (q / q.sum() if q.sum() > 0 else gsh)
         C = d[c["node"]]
         # clusters (same floor, within cluster_m)
         cl = []
@@ -282,5 +284,20 @@ class VoxelPlanner:
         return self.goal, self.path
 
     def reached_unresolved(self, goal, t):
-        """The robot stands at goal but it is still the best one (the camera never faced the rest): skip it a while."""
-        self.exclude.append((tuple(goal), t + self.stuck_s))
+        """The robot stands at goal but it is still the best one (the camera never faced the rest): skip it a while,
+        twice as long every time it happens at the same place."""
+        k = sum(np.linalg.norm(np.subtract(goal, q)) < 0.7 for q in self.gave_up)
+        self.gave_up.append(tuple(goal))
+        self.exclude.append((tuple(goal), t + self.stuck_s * 2 ** min(k, 5)))
+
+    def _goes_on(self, nodes, up):
+        """Does a support (seen, whatever its class) lie one more step up (or down) beside the node?"""
+        L = self.L
+        i, j, z = L.node_i[nodes], L.node_j[nodes], L.node_zi[nodes]
+        out = np.zeros(len(nodes), bool)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2)):
+            a, b = np.clip(i + dx, 0, L.shape[0] - 1), np.clip(j + dy, 0, L.shape[1] - 1)
+            q = L.zi[:, a, b]
+            dz = (q - z[None]) * up * L.zres
+            out |= ((q >= 0) & (dz > 0.09) & (dz < 0.26)).any(0)
+        return out

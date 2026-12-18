@@ -339,7 +339,7 @@ def decide():
         P.update_map(M, pose)
         t1 = time.time()
         goal, path = P.next_goal(pose, now)
-        if goal is not None and reached and math.dist(goal, g) < 0.6:
+        if goal is not None and reached and np.linalg.norm(np.subtract(goal, g)) < 0.6:
             P.reached_unresolved(g, now)
             goal, path = P.next_goal(pose, now)
         ter = terrain_msg()
@@ -400,7 +400,7 @@ node.create_timer(3.0, publish_cloud)
 log.info("RUDOLPH voxel exploration %s, start floor %d" % ("LIVE -> /goal_pose" if args.live else "SHADOW", args.start_floor))
 try:
     rclpy.spin(node)
-except KeyboardInterrupt:
+except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
     pass
 finally:
     node.destroy_node()
