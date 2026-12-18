@@ -2,8 +2,8 @@
 (NX: python 3.8, numpy 1.17, scipy 1.3). Uses voxel_map.Layer (supports, motion graph) and sim/clue/belief3d.py.
 
   goals      only nodes the robot can reach on the motion graph, i.e. on floor that was seen, next to space the camera has
-             not searched or the LiDAR has not mapped. Nothing unknown is ever walked on, so nothing has to be believed
-             about what is behind glass or beyond an edge.
+             not searched or the LiDAR has not mapped. Nothing unknown is ever walked on, so a drop needs no
+             detector. Glass does (glass.py): the floor behind it is seen through it and looks connected.
   floor maps per floor, projected from the layer: FREE (traversable), OCC (wall / furniture / glass at body height, or a
              DROP: no floor and the LiDAR looked through below floor level), UNK (the rest, including floor whose edge or
              body volume is not settled yet). Unsearched space belongs to the goal that gets to it first through non-OCC
@@ -55,10 +55,10 @@ def tour_dp(start, T, w):
 
 class VoxelPlanner:
     def __init__(self, belief, a=1.0, turn_s=6.0, band_s=20.0, cluster_m=2.0, max_clusters=9, t0=10.0, stuck_s=30.0,
-                 arrive=0.5, layer_kw=None):
+                 arrive=0.5, keep=0.85, layer_kw=None):
         self.b, self.a, self.turn_s, self.band_s = belief, a, turn_s, band_s
         self.cluster_m, self.max_clusters, self.t0, self.stuck_s, self.arrive = cluster_m, max_clusters, t0, stuck_s, arrive
-        self.layer_kw = layer_kw or {}
+        self.layer_kw, self.keep = layer_kw or {}, keep
         self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
         self.gave_up = []
         self.info = {}
@@ -275,6 +275,17 @@ class VoxelPlanner:
             T[~np.isfinite(T)] = 1e4
             T += (c["floor"][reps][:, None] != c["floor"][reps][None]) * self.band_s
             seq, cost = tour_dp(start, T, w)
+            # keep walking to the goal the robot already has unless another tour is clearly better: two goals of equal
+            # worth on either side would otherwise make it turn back and forth on the spot
+            if self.goal is not None:
+                q = np.linalg.norm(c["xyz"][reps] - np.asarray(self.goal)[None], axis=1)
+                k = int(q.argmin())
+                if q[k] < self.cluster_m * 0.5 and k != seq[0]:
+                    only = np.full(len(reps), 1e6)
+                    only[k] = start[k]
+                    s2, c2 = tour_dp(only, T, w)
+                    if s2[0] == k and cost > self.keep * c2:
+                        seq, cost = s2, c2
         else:
             seq, cost = [0], 0.0
         g = int(c["node"][reps[seq[0]]])

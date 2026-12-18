@@ -186,10 +186,16 @@ def test_spread_only_through_stairs():
     assert b.post[0][1].sum() > m0 + 1e-4 and abs(b.post[0].sum() - 1) < 1e-9
 
 
-def test_goal_is_never_behind_glass_or_edge():
+def test_goal_is_never_behind_recognised_glass():
+    """Once the robot has passed along the pane, all of it is marked and nothing behind it is a goal. (Before that the
+    floor behind is seen through the glass and counts as reachable: the map alone does not stop the robot.)"""
     pane = (6, 0, 0, 6.02, 6, 2.5)
     w = box_world(ROOM + [pane], [0] * 5 + [W.GLASS])
-    m = drive(w, np.arange(2, 5, 0.3), det=G.GlassDetector())
+    m, det, rng = V.VoxelMap(min_scans=1), G.GlassDetector(), np.random.default_rng(0)
+    for y in np.r_[np.arange(0.6, 5.5, 0.15), np.arange(5.4, 3.0, -0.15)]:
+        s = lidar.scan(w, (4.7, y, 0.0, 0.0), mode="strongest", rng=rng)
+        m.add_pose(4.7, y, 0.0)
+        det.process(m, s["xyz"], s["intensity"], s["ring"], s["az"], s["ret"], s["origin"], 0.0)
     P = VoxelPlanner(Belief3D((2, 3), 0.0))
     P.update_map(m, (4.7, 3, 0, 0))
     g, path = P.next_goal((4.7, 3, 0, 0), 0.0)

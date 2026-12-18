@@ -10,7 +10,7 @@ Layers
                 (glass.py), bump evidence (collisions felt by the walker), the robot trail. Scans are stored per PGO
                 keyframe and the map is rebuilt when keyframes move (loop closure), as in terrain.TerrainMap.
   Layer         planning layer at 0.2 m columns (2 x 2 voxels pooled, 0.05 m vertical):
-                supports  surfaces with >= 0.1 m of empty space above; up to 4 per column (multi-floor). Supports
+                supports  surfaces with >= 0.1 m of empty space above; up to 6 per column (multi-floor). Supports
                           are observed (LiDAR hits), the trail (where the feet were), or inferred: an unobserved strip
                           between two observed supports at the same height within 1 m on OPPOSITE sides, seen empty above
                           and never seen through below (fills the gaps between the 16 rings on a floor; never
@@ -407,18 +407,23 @@ class Layer:
         glass = (st & F_GLASS) > 0
         # trail: support where the feet were, body volume empty
         tr = np.zeros((X, Y, Z), bool)
-        for x, y, z in trail:
+        for x, y, z in self._dense(trail):
             i, j, k = int(math.floor(x / cres)) - org[0], int(math.floor(y / cres)) - org[1], \
                 int(math.floor((z - 1e-3) / zres)) - org[2]
             if 0 <= i < X and 0 <= j < Y and 0 <= k < Z:
                 w0 = max(k - 4, 0)               # a surface already mapped within 0.2 m of the feet is the support
-                h = np.flatnonzero(occ[i, j, w0:k + 5])
+                h = np.flatnonzero(occ[i, j, w0:k + 5] & ~glass[i, j, w0:k + 5])
                 if len(h):
                     k = w0 + int(h[-1])
                 occ[i, j, k] = True
                 occ[i, j, k + 1:k + 7] = False
                 free[i, j, k + 1:k + 7] = True
                 tr[i, j, k] = True
+        # where the body has been there is no glass, whatever a reflective sign in a doorway looked like
+        for i, j, k in np.argwhere(tr):
+            w = (slice(max(i - 1, 0), i + 2), slice(max(j - 1, 0), j + 2), slice(k + 1, k + 11))
+            occ[w] &= ~glass[w]
+            glass[w] = False
         self.occ, self.free, self.glass = occ, free, glass
 
         def up(a, n):        # a[z + n]
@@ -510,7 +515,9 @@ class Layer:
                 gl_near |= c > 0
         z2, z3 = np.minimum(zz + 2, Z), np.minimum(zz + 2 + int(0.4 / zres), Z)
         ufrac = (cu[ii, jj, z3] - cu[ii, jj, z2]) / np.maximum(z3 - z2, 1)
-        cls = np.where(gap < GAP_CROUCH, BLOCK, np.where(gap < GAP_STAND, CREEP, FREE)).astype(np.int8)
+        # floor rounded up, obstacle rounded down: a voxel gap of 0.30 m is 0.30-0.40 m in truth, so 0.30 passes for 0.31
+        g = gap + 0.3 * zres
+        cls = np.where(g < GAP_CROUCH, BLOCK, np.where(g < GAP_STAND, CREEP, FREE)).astype(np.int8)
         cls[(cls == BLOCK) & gl_near] = GLASS
         trail_here = tr[ii, jj, np.clip(zz, 0, Z - 1)]
         on_patch = np.isin(ii * Y + jj, patch)             # the beams pass over the start patch at 0.1-0.4 m only
@@ -592,6 +599,16 @@ class Layer:
         w = wts * 0.5 * (pen[rows] + pen[cols]) if N else wts
         self.G = coo_matrix((w, (rows, cols)), shape=(N, N)).tocsr()
         self.edge_ok = okn
+
+    @staticmethod
+    def _dense(trail, step=0.1, jump=0.8):
+        """Trail with points every step m: the body crossed the columns between two stored poses too."""
+        out = []
+        for a, b in zip(trail[:-1], trail[1:]):
+            d = math.hypot(b[0] - a[0], b[1] - a[1])
+            n = max(int(math.ceil(d / step)), 1) if d < jump and abs(b[2] - a[2]) < 0.06 else 1
+            out += [tuple(a[q] + (b[q] - a[q]) * u / n for q in range(3)) for u in range(n)]
+        return out + [tuple(q) for q in trail[-1:]]
 
     def _start_patch(self, p, sup, inf, occ, below_seen, r_max=2.6):
         """The lowest ring meets the floor 1.7 m away, so at the start the robot's own cell is an island. In each
