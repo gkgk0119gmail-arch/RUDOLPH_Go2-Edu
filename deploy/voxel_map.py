@@ -18,7 +18,9 @@ Layers
                 classes   posture-dependent body check over the 3 x 3 column neighbourhood (0.6 m): lowest obstacle
                           above the support (ignoring <= 0.20 m: steps the feet take) -> BLOCK < 0.31 m, CREEP < 0.51 m
                           (the walker crouches), FREE; GLASS = BLOCK caused by glass; PENDING = body volume mostly
-                          unobserved (not traversable yet: an observation frontier)
+                          unobserved (not traversable yet: an observation frontier); RIM = a 4-neighbour column has
+                          neither a support within a step nor an obstacle (a drop, or floor not seen yet): the body
+                          centre never goes there, so 2 cm of range noise cannot put it over an edge
                 graph     directed edges between traversable supports of 8-neighbour columns: step up <= h_up, down
                           <= h_down, local slope <= max_slope; a larger drop is no edge (cliffs, windows, atrium holes
                           and stairwells are unreachable from above). Edge time = length / speed (stand 0.6 m/s, crouch
@@ -32,8 +34,8 @@ import numpy as np
 BS, BZ = 32, 32                       # block size in voxels (xy, z)
 SH = 5                                # log2(BS)
 F_FREE, F_OCC, F_GLASS, F_BUMP = 1, 2, 4, 8
-BLOCK, CREEP, FREE, PENDING, GLASS = 0, 1, 2, 3, 4
-CLASS_NAMES = {BLOCK: "BLOCK", CREEP: "CREEP", FREE: "FREE", PENDING: "PENDING", GLASS: "GLASS"}
+BLOCK, CREEP, FREE, PENDING, GLASS, RIM = 0, 1, 2, 3, 4, 5
+CLASS_NAMES = {BLOCK: "BLOCK", CREEP: "CREEP", FREE: "FREE", PENDING: "PENDING", GLASS: "GLASS", RIM: "RIM"}
 GAP_STAND, GAP_CROUCH = 0.51, 0.31
 _OFF = 1 << 20
 
@@ -378,6 +380,10 @@ class Layer:
             i, j, k = int(math.floor(x / cres)) - org[0], int(math.floor(y / cres)) - org[1], \
                 int(math.floor((z - 1e-3) / zres)) - org[2]
             if 0 <= i < X and 0 <= j < Y and 0 <= k < Z:
+                w0 = max(k - 4, 0)               # a surface already mapped within 0.2 m of the feet is the support
+                h = np.flatnonzero(occ[i, j, w0:k + 5])
+                if len(h):
+                    k = w0 + int(h[-1])
                 occ[i, j, k] = True
                 occ[i, j, k + 1:k + 7] = False
                 free[i, j, k + 1:k + 7] = True
@@ -440,7 +446,7 @@ class Layer:
         cg = np.concatenate([np.zeros((X, Y, 1), np.int16), np.cumsum(glass, 2, dtype=np.int16)], 2)
         unk = ~occ & ~free
         cu = np.concatenate([np.zeros((X, Y, 1), np.int16), np.cumsum(unk, 2, dtype=np.int16)], 2)
-        ks = int(math.ceil(step_ignore / zres))
+        ks = int(math.ceil(step_ignore / zres)) + 1       # support top = top of voxel zz: zz + 1 .. zz + 4 is 0-0.20 m
         lv, ii, jj = np.nonzero(valid)
         zz = zi[lv, ii, jj]
         gap = np.full(len(zz), np.inf)
@@ -449,7 +455,7 @@ class Layer:
             for dy in (-1, 0, 1):
                 a, b = ii + dx, jj + dy
                 inb = (a >= 0) & (a < X) & (b >= 0) & (b < Y)
-                z0 = np.minimum(zz + (2 if dx == 0 and dy == 0 else ks), Z - 1)
+                z0 = np.minimum(zz + ks, Z - 1)
                 n = np.full(len(zz), BIG)
                 n[inb] = nxt[a[inb], b[inb], z0[inb]]
                 g = np.where(n >= Z, np.inf, (n - zz - 1) * zres)
@@ -463,7 +469,14 @@ class Layer:
         cls = np.where(gap < GAP_CROUCH, BLOCK, np.where(gap < GAP_STAND, CREEP, FREE)).astype(np.int8)
         cls[(cls == BLOCK) & gl_near] = GLASS
         trail_here = tr[ii, jj, np.clip(zz, 0, Z - 1)]
-        cls[(cls != BLOCK) & (cls != GLASS) & (ufrac > pending_frac) & ~trail_here] = PENDING
+        rim = np.zeros(len(zz), bool)
+        tol = int(round(0.25 / zres))
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            a, b = np.clip(ii + dx, 0, X - 1), np.clip(jj + dy, 0, Y - 1)
+            near = ((zi[:, a, b] >= 0) & (np.abs(zi[:, a, b] - zz[None, :]) <= tol)).any(0)
+            rim |= ~near & ~(nxt[a, b, np.minimum(zz + 1, Z - 1)] <= zz + int(GAP_STAND / zres))
+        cls[((cls == FREE) | (cls == CREEP)) & rim & ~trail_here] = RIM
+        cls[((cls == FREE) | (cls == CREEP) | (cls == RIM)) & (ufrac > pending_frac) & ~trail_here] = PENDING
         cls[trail_here & (cls == PENDING)] = FREE
         C = np.full((L, X, Y), -1, np.int8)
         C[lv, ii, jj] = cls
@@ -499,7 +512,7 @@ class Layer:
                 zt = cand[best, np.arange(N)]
                 tgt = nid[best, ac, bc_]
                 dz = (zt - self.node_zi) * zres
-                ok = inb & (tgt >= 0) & (dz <= h_up + 1e-6) & (dz >= -h_down - 1e-6)
+                ok = inb & (tgt >= 0) & (dz <= h_up + 0.6 * zres) & (dz >= -h_down - 0.6 * zres)   # height is quantized
                 okn[:, dx + 1, dy + 1] = ok
                 dzs[(dx, dy)] = (ok, tgt, dz)
         for (dx, dy), (ok, tgt, dz) in dzs.items():
