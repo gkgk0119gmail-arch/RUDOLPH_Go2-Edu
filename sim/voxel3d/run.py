@@ -6,7 +6,8 @@ worlds: same building, same LiDAR beams, same camera, same kinematic robot. CPU 
 OLD = the code that runs on the robot: terrain.TerrainMap -> classes -> rudolph_search.pooled_known -> LiveSearch tour ->
 clearance_map.plan (unknown cells allowed at a cost). It has no notion of floors, so a clue's floor is ignored.
 Simplifications: exact poses (no drift); one scan per 0.5 s with min_scans 1 for both maps instead of 10 Hz with 3 (the same
-evidence per metre walked); point robot with a body radius, 0.6 m/s, 0.3 m/s crouched or on stairs, 1 rad/s turns; stairs up
+evidence per metre walked); point robot with a body radius, 0.6 m/s, 0.3 m/s crouched or on stairs, 1 rad/s turns; it slides along
+obstacles its depth camera sees (as the learned nav does) but not along glass; stairs up
 to 0.20 m climbed perfectly by both; planning takes no simulated time (its CPU time is reported).
 Ends: all people found, a fall, time limit, nothing left to search (5 s), or no movement for 60 s (stuck).
 """
@@ -288,6 +289,16 @@ def episode(kind, seed, method, limit=600.0, n_victims=4, log=False):
                 x, y = nx, ny
                 break
             gap, mat = w.body_clear(nx, ny, nz, r=0.12)
+            if gap < W.GAP_CROUCH and mat != W.GLASS:                  # the nav's depth camera: slide along what it sees
+                for a in (0.5, -0.5, 1.0, -1.0, 1.5, -1.5):
+                    qx, qy = x + st * math.cos(want + a), y + st * math.sin(want + a)
+                    qz = w.support(qx, qy, z)
+                    if qz is None or qz < z - W.FALL_DZ:
+                        continue
+                    g2, m2 = w.body_clear(qx, qy, qz, r=0.12)
+                    if g2 >= W.GAP_CROUCH:
+                        nx, ny, nz, gap, mat = qx, qy, qz, g2, m2
+                        break
             if gap < W.GAP_CROUCH:
                 blocked = True
                 if not was_blocked:
