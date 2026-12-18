@@ -640,3 +640,40 @@ class Layer:
         y = (j + self.org[1] + 0.5) * self.cres
         z = (self.zi[l, i, j] + self.org[2] + 1) * self.zres
         return np.stack([x, y, z, self.cls[l, i, j], self.isinf[l, i, j]], 1)
+
+
+class VerticalLock:
+    """Feet height on the map. FAST-LIO z is good over seconds (stairs show up) but drifts over minutes; one floor drawn
+    at two heights would become a step. Each scan's floor points near the robot are compared with the supports already in
+    the map under them and the offset follows with a small gain, only while the disagreement is below half a step."""
+
+    def __init__(self, gain=0.3, max_err=0.09, r=3.0, min_cells=25):
+        self.off, self.gain, self.max_err, self.r, self.min_cells = 0.0, gain, max_err, r, min_cells
+        self.n, self.err = 0, 0.0
+
+    def correct(self, layer, pts, x, y, z_feet):
+        """pts map frame with the current offset applied, z_feet likewise. -> offset change made."""
+        if layer is None or layer.N == 0:
+            return 0.0
+        p = pts[(np.hypot(pts[:, 0] - x, pts[:, 1] - y) < self.r) & (np.abs(pts[:, 2] - z_feet) < 0.12)]
+        if len(p) < self.min_cells:
+            return 0.0
+        X, Y, _ = layer.shape
+        i = np.floor(p[:, 0] / layer.cres).astype(int) - layer.org[0]
+        j = np.floor(p[:, 1] / layer.cres).astype(int) - layer.org[1]
+        ok = (i >= 0) & (i < X) & (j >= 0) & (j < Y)
+        i, j, z = i[ok], j[ok], p[ok, 2]
+        zs = np.where(layer.zi[:, i, j] >= 0, (layer.zi[:, i, j] + layer.org[2] + 0.5) * layer.zres, np.nan)
+        zs = np.where(layer.isinf[:, i, j], np.nan, zs)
+        d = zs - z[None]
+        d = np.where(np.abs(d) < 0.15, d, np.nan)
+        d = d[np.isfinite(d)]
+        if len(d) < self.min_cells:
+            return 0.0
+        self.err = float(np.median(d))
+        if abs(self.err) > self.max_err:
+            return 0.0
+        self.n += 1
+        step = self.gain * self.err if abs(self.err) > 0.01 else 0.0
+        self.off += step
+        return step
