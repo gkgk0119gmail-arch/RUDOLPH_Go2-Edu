@@ -68,15 +68,9 @@ with launch_simulation(cfg, args):
     n, dev = u.num_envs, u.device
     hist = None
     if args.student:
-        from go2_lab.hipan_student import HipanStudent, History
+        from go2_lab.hipan_student import load_student
 
-        ck = torch.load(args.student, map_location=dev, weights_only=True)
-        net = HipanStudent(d=ck["obs_dim"]).to(dev).eval()
-        net.load_state_dict(ck["student"])
-        hist = History(n, dev, d=ck["obs_dim"])
-
-        def policy(o):  # noqa: F811
-            return net(hist.push(o["student"]))[0]
+        policy, hist = load_student(args.student, u, "clean")
 
     fc = SceneEntityCfg("contact_forces", body_names=FEET)
     fc.resolve(u.scene)

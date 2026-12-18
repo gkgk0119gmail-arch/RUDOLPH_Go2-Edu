@@ -27,6 +27,25 @@ class HipanStudent(nn.Module):
         return self.pi(torch.cat([z, m, hist[:, -1]], 1)), m
 
 
+class HipanMapStudent(nn.Module):
+    """HipanStudent + a local height map (go2_lab/local_map.py, 144 heights + 144 validity flags) of the current step.
+    NOT the interface of the C++ node: needs the voxel map's local height grid at 10 Hz."""
+
+    def __init__(self, h=H, d=D, est=EST, m=288):
+        super().__init__()
+        self.h, self.d, self.est = h, d, est
+        self.enc = nn.Sequential(nn.Linear(h * d, 512), nn.ELU(), nn.Linear(512, 256), nn.ELU(), nn.Linear(256, 64))
+        self.menc = nn.Sequential(nn.Linear(m, 256), nn.ELU(), nn.Linear(256, 128), nn.ELU(), nn.Linear(128, 64))
+        self.motion = nn.Linear(64, est)
+        self.pi = nn.Sequential(nn.Linear(64 + 64 + est + d, 512), nn.ELU(), nn.Linear(512, 256), nn.ELU(),
+                                nn.Linear(256, 128), nn.ELU(), nn.Linear(128, 12))
+
+    def forward(self, hist, lmap):
+        z = self.enc(hist.flatten(1))
+        m = self.motion(z)
+        return self.pi(torch.cat([z, self.menc(lmap), m, hist[:, -1]], 1)), m
+
+
 class History:
     def __init__(self, n, device, h=H, d=D):
         self.buf = torch.zeros(n, h, d, device=device)
@@ -44,12 +63,29 @@ class History:
         self.new |= done.bool()
 
 
+class _Resets:
+    """History + optional LocalMap behind one ``reset(done)``."""
+
+    def __init__(self, *parts):
+        self.parts = [p for p in parts if p is not None]
+
+    def reset(self, done):
+        for p in self.parts:
+            p.reset(done)
+
+
 def load_student(path, u, contact="clean"):
-    """Policy closure for a saved student on env ``u`` (obs dict -> action) and its History (reset it on done).
-    contact: clean | noisy | rl_weak foot-contact faults on the student input (ignored for --no_contact students)."""
+    """Policy closure for a saved student on env ``u`` (obs dict -> action) and an object with ``reset(done)``.
+    contact: clean | noisy | rl_weak foot-contact faults on the student input (ignored for --no_contact students).
+    Students saved with ``local_map`` also read the simulated voxel-map height grid (go2_lab/local_map.py)."""
     dev, n = u.device, u.num_envs
     ck = torch.load(path, map_location=dev, weights_only=True)
-    net = HipanStudent(d=ck["obs_dim"]).to(dev).eval()
+    lm = None
+    if ck.get("local_map", False):
+        from go2_lab.local_map import LocalMap
+
+        lm = LocalMap(u)
+    net = (HipanMapStudent if lm is not None else HipanStudent)(d=ck["obs_dim"]).to(dev).eval()
     net.load_state_dict(ck["student"])
     hist = History(n, dev, d=ck["obs_dim"])
     cn = None
@@ -64,6 +100,7 @@ def load_student(path, u, contact="clean"):
             so[:, 36:40] = 0.0
         elif cn is not None:
             so[:, 36:40] = cn()
-        return net(hist.push(so))[0]
+        h = hist.push(so)
+        return (net(h, lm()) if lm is not None else net(h))[0]
 
-    return policy, hist
+    return policy, _Resets(hist, lm)

@@ -79,25 +79,9 @@ with launch_simulation(cfg, args):
     n, dev = u.num_envs, u.device
     hist = None
     if args.student:
-        from go2_lab.hipan_student import HipanStudent, History
+        from go2_lab.hipan_student import load_student
 
-        ck = torch.load(args.student, map_location=dev, weights_only=True)
-        net = HipanStudent(d=ck["obs_dim"]).to(dev).eval()
-        net.load_state_dict(ck["student"])
-        hist = History(n, dev, d=ck["obs_dim"])
-        cn = None
-        if args.contact != "clean" and not ck.get("no_contact", False):
-            from go2_lab.contact_noise import ContactNoise
-
-            cn = ContactNoise(u, mode=args.contact)
-
-        def policy(o):  # noqa: F811
-            so = o["student"].clone()
-            if ck.get("no_contact", False):
-                so[:, 36:40] = 0.0
-            elif cn is not None:
-                so[:, 36:40] = cn()
-            return net(hist.push(so))[0]
+        policy, hist = load_student(args.student, u, args.contact)
 
     fc = SceneEntityCfg("contact_forces", body_names=FEET)
     fc.resolve(u.scene)
