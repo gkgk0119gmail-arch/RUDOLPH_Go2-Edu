@@ -229,14 +229,15 @@ def episode(kind, seed, method, limit=600.0, n_victims=4, log=False):
     for c in clues:
         A.clue(c, (x, y, z, yaw))
     found = [None] * len(w.victims)
-    t, dist, goal, path, ip = 0.0, 0.0, None, None, 0
+    t, dist, goal, path, ip, tilt = 0.0, 0.0, None, None, 0, 0.0
     hits = dict(glass=0, solid=0)
     fell, end, blocked, decide, none_t, still_t, still_p = None, "limit", False, -1e9, None, 0.0, (x, y)
     bd, event, cov300, traj, goals = BumpDetector(), True, None, [], []
     floors_seen = {w.floor_of(z)}
     while t < limit:
         pose = (x, y, z, yaw)
-        s = lidar.scan(w, pose, mode=mode, rng=rng)
+        tilt += 0.6 * (w.pitch(x, y, z, yaw) - tilt)                   # the trunk follows the ground, smoothed over a step
+        s = lidar.scan(w, pose + (tilt,), mode=mode, rng=rng)
         A.scan(s, pose, t)
         vis = cam.visible(pose, cam.cells, 0.05)
         cam.seen |= vis

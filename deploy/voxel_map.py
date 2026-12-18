@@ -489,7 +489,12 @@ class Layer:
             for dy in (-1, 0, 1):
                 a, b = ii + dx, jj + dy
                 inb = (a >= 0) & (a < X) & (b >= 0) & (b < Y)
-                z0 = np.minimum(zz + ks, Z - 1)
+                z0 = zz + ks
+                if dx or dy:     # on stairs the body rises with the next tread: clearance counts from that tread
+                    q = np.where(inb, zi[:, np.clip(a, 0, X - 1), np.clip(b, 0, Y - 1)], -1)
+                    q = np.where((q > zz) & (q <= zz + ks), q, -1).max(0)
+                    z0 = np.maximum(z0, q + 3)
+                z0 = np.minimum(z0, Z - 1)
                 n = np.full(len(zz), BIG)
                 n[inb] = nxt[a[inb], b[inb], z0[inb]]
                 g = np.where(n >= Z, np.inf, (n - zz - 1) * zres)

@@ -31,10 +31,13 @@ from .world import GLASS, SIGN, SOLID
 ELEV = np.radians(np.arange(-15, 16, 2.0))
 
 
-def _rays(az_step, yaw):
-    az = np.radians(np.arange(0.0, 360.0, az_step)) + yaw
+def _rays(az_step, yaw, pitch=0.0):
+    """pitch > 0: nose up (on stairs / ramps the body follows the slope, and the beams with it)."""
+    az = np.radians(np.arange(0.0, 360.0, az_step))
     E, A = np.meshgrid(ELEV, az, indexing="ij")                     # [16, n_az]
     d = np.stack([np.cos(E) * np.cos(A), np.cos(E) * np.sin(A), np.sin(E)], -1).reshape(-1, 3)
+    cp, sp, cy, sy = math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
+    d = d @ (np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[cp, 0, -sp], [0, 1, 0], [sp, 0, cp]])).T
     ring = np.repeat(np.arange(16), len(az))
     azi = np.tile(np.arange(len(az)), 16)
     return d, ring, azi
@@ -88,11 +91,11 @@ def scenes(world):
 
 
 def scan(world, pose, az_step=0.36, mode="dual", max_r=20.0, rng=None, h_sensor=0.45):
-    """pose = (x, y, z_feet, yaw): sensor at z_feet + h_sensor."""
+    """pose = (x, y, z_feet, yaw[, pitch]): sensor at z_feet + h_sensor."""
     rng = np.random.default_rng() if rng is None else rng
-    x, y, zf, yaw = pose
+    x, y, zf, yaw = pose[:4]
     o = np.array([x, y, zf + h_sensor])
-    d, ring, azi = _rays(az_step, yaw)
+    d, ring, azi = _rays(az_step, yaw, pose[4] if len(pose) > 4 else 0.0)
     M, alb = world.mat, world.albedo
     op, sc_o, gl, sc_g = scenes(world)
     t_o, j_o, cos_o = _first_hit(sc_o, o, d, max_r)

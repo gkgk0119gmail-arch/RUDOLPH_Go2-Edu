@@ -69,6 +69,13 @@ class World:
         i = int(np.argmin(bot))
         return float(bot[i] - z), int(self.mat[m][i])
 
+    def pitch(self, x, y, z, yaw, half=0.19):
+        """Body pitch (nose up > 0) from the ground under the front and the rear hips."""
+        c, s = math.cos(yaw) * half, math.sin(yaw) * half
+        a, b = self.support(x + c, y + s, z + 0.1), self.support(x - c, y - s, z + 0.1)
+        a, b = (z if q is None or abs(q - z) > 0.4 else q for q in (a, b))
+        return math.atan2(a - b, 2 * half)
+
     def floor_of(self, z):
         return self.start_floor + int(round((z - self.start[2]) / FLOOR_H))
 
@@ -331,6 +338,8 @@ def make_world(kind: str, seed: int, n_victims: int = 4) -> World:
         w.walk_cells[fl] = np.array(cells)
     # victims: on walkable cells of the floors in play, > 6 m from the start, apart
     play = [f for f in floors if not (kind == "edge" and f == 1)]
+    from .reach import findable, reachable
+    P = reachable(w)                # nobody is put where no walk can show them (behind closed glass, sealed rooms)
     vs, vf = [], []
     tries = 0
     while len(vs) < n_victims and tries < 5000:
@@ -343,7 +352,7 @@ def make_world(kind: str, seed: int, n_victims: int = 4) -> World:
         if not (lob < x < L):       # victims in the rooms / corridor part
             continue
         gap, _ = w.body_clear(x, y, floors[fl], r=0.3)
-        if gap < GAP_STAND:
+        if gap < GAP_STAND or not findable(w, [(x, y, floors[fl])], P)[0]:
             continue
         vs.append((float(x), float(y), floors[fl]))
         vf.append(fl)
