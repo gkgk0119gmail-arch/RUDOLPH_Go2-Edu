@@ -13,6 +13,7 @@ out: /rudolph/terrain      OccupancyGrid of the robot's floor, 0.2 m, terrain_no
                            crouch 60, floor 0, unknown -1 (TerrainPlanner works on it unchanged)
      /rudolph/voxel_cloud  x y z intensity = 10 occupied, 11 glass, else support class (voxel_map.CLASS_NAMES)
      /rudolph/voxel_path, /rudolph/goal, /rudolph/status
+     /rudolph/path_odom    the path in the odometry frame with floor heights (run_hipan_nav.py --stairs)
      /goal_pose            (--live) a point --ahead m along the voxel path, odometry frame: the nav never has to plan
                            across unknown space itself
 Heights: scans are levelled by the IMU as in terrain_node.py, but z is kept (floors!): FAST-LIO z + VerticalLock.
@@ -359,6 +360,12 @@ def decide():
     pm.header.frame_id, pm.header.stamp = "map", node.get_clock().now().to_msg()
     pm.poses = [pose_msg("map", p[0], p[1], p[2] + 0.05, 0.0) for p in path]
     pub_path.publish(pm)
+    po = PathMsg()                                                    # for run_hipan_nav.py --stairs: odometry frame, z = floor
+    po.header.frame_id, po.header.stamp = args.odom_frame, pm.header.stamp
+    for p in path:
+        ox, oy = to_odom(p[0], p[1])
+        po.poses.append(pose_msg(args.odom_frame, ox, oy, float(p[2]) - S["T"][2], 0.0))
+    pub_podom.publish(po)
     if pub_nav is not None:
         s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path[:, :2], axis=0).T))] if len(path) > 1 else np.zeros(1)
         q = path[min(int(np.searchsorted(s, args.ahead)), len(path) - 1)]
@@ -393,6 +400,7 @@ pub_ter = node.create_publisher(OccupancyGrid, "/rudolph/terrain", 1)
 pub_cloud = node.create_publisher(PointCloud2, "/rudolph/voxel_cloud", 1)
 pub_goal = node.create_publisher(PoseStamped, "/rudolph/goal", 2)
 pub_path = node.create_publisher(PathMsg, "/rudolph/voxel_path", 2)
+pub_podom = node.create_publisher(PathMsg, "/rudolph/path_odom", 2)
 pub_status = node.create_publisher(String, "/rudolph/status", 2)
 pub_nav = node.create_publisher(PoseStamped, "/goal_pose", 2) if args.live else None
 threading.Thread(target=work, daemon=True).start()

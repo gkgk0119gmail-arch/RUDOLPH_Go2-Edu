@@ -43,6 +43,9 @@ ap.add_argument("--heights", default="0.25,0.30,0.34")
 ap.add_argument("--contact", default="clean", choices=["clean", "noisy", "rl_weak"])
 ap.add_argument("--delay_ms", type=int, default=0)
 ap.add_argument("--clean_map", action="store_true", help="perceptive student: perfect height map (diagnosis)")
+ap.add_argument("--near_map", default="", choices=["", "lidar", "both"],
+                help="perceptive student: height grid from simulated XT16 (+ D435i) through deploy/local_height.py")
+ap.add_argument("--cases", default="", help="regex: only these cases")
 ap.add_argument("--goal", type=float, default=3.7)
 add_launcher_args(ap)
 args = ap.parse_args()
@@ -66,6 +69,10 @@ for deg in (10, 15, 20, 25, 30):
                                                                       platform_width=1.5, border_width=0.25)
     CASES[f"ramp_up_{deg}"] = terrain_gen.HfInvertedPyramidSlopedTerrainCfg(proportion=1.0, slope_range=(s, s),
                                                                             platform_width=1.5, border_width=0.25)
+if args.cases:
+    import re
+
+    CASES = {k: v for k, v in CASES.items() if re.search(args.cases, k)}
 NAMES = list(CASES)
 tg = cfg.scene.terrain.terrain_generator
 tg.sub_terrains = CASES
@@ -110,7 +117,7 @@ with launch_simulation(cfg, args):
     if args.student:
         from go2_lab.hipan_student import load_student
 
-        policy, hist = load_student(args.student, u, args.contact, args.clean_map)  # noqa: F811
+        policy, hist = load_student(args.student, u, args.contact, args.clean_map, args.near_map)  # noqa: F811
 
     fc = SceneEntityCfg("contact_forces", body_names=FEET)
     fc.resolve(u.scene)
@@ -192,8 +199,16 @@ with launch_simulation(cfg, args):
         # a fall after the goal was reached (flat ground beyond the course) is not a fall on the course
         summ[name] = [round(float(x.float().mean()), 3) for x in (done_ok[q], (~alive & ~done_ok)[q], fast)]
     print("summary [success, fell, success within fast_s] by case:", json.dumps(summ), flush=True)
+    near = None
+    if args.near_map:
+        nm = next(p for p in hist.parts if hasattr(p, "stats"))
+        cov, bad = nm.stats()
+        if args.out:
+            torch.save(dict(err=torch.stack(nm.raw).half(), case=case.cpu(), names=NAMES), "logs/near/%s_err.pt" % Path(args.out).stem)
+        near = {name: [round(float(x[:, case == ci].mean()), 3) for x in (cov[:50], bad[:50])] for ci, name in enumerate(NAMES)}
+        print("near map, first 5 s [share of cells known, share of those > 5 cm off]:", json.dumps(near), flush=True)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, contact=args.contact,
-                                                  delay_ms=args.delay_ms, vx=args.vx, clean_map=args.clean_map, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
+                                                  delay_ms=args.delay_ms, vx=args.vx, clean_map=args.clean_map, near_map=args.near_map, near_stats=near, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
     env.close()

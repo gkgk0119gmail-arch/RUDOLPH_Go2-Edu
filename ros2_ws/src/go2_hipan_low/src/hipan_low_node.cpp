@@ -230,6 +230,17 @@ class HipanLowNode : public rclcpp::Node {
           safety_.assign(m->data.begin(), m->data.end());
           safety_time_ = now_s();
         });
+    // height-map student (weights "HPL2"): deploy/local_height_node.py, 10 Hz. Older than 0.35 s = walk without a map.
+    if (pol_->M)
+      map_sub_ = create_subscription<std_msgs::msg::Float32MultiArray>(
+          "/hipan/local_map", 2, [this](std_msgs::msg::Float32MultiArray::SharedPtr m) {
+            if ((int)m->data.size() != pol_->M) return;
+            for (float v : m->data)
+              if (!std::isfinite(v) || std::abs(v) > 1.001f) return;
+            std::lock_guard<std::mutex> lk(mu_);
+            map_in_ = m->data;
+            map_time_ = now_s();
+          });
     safety_pub_ = create_publisher<std_msgs::msg::Float32MultiArray>("/hipan/safety_applied", 10);
     if (live_) pub_ = create_publisher<unitree_go::msg::LowCmd>("/lowcmd", 10);
     // 50 Hz debug: [state, cmd(5), est(5: vx vy vz h roll), roll, pitch, yaw, contact(4), obs(62)]
@@ -503,6 +514,14 @@ class HipanLowNode : public rclcpp::Node {
       for (int i = 0; i < 3; ++i) obs[k++] = gyro[i] * 0.25f;
       for (int i = 0; i < 12; ++i) obs[k++] = last_action_[i];
       for (int i = 0; i < 5; ++i) obs[k++] = cmd_eff_[i];
+      if (pol_->M) {
+        std::lock_guard<std::mutex> lk(mu_);
+        const bool ok = now_s() - map_time_ < 0.35;
+        if (ok) pol_->set_map(map_in_.data());
+        else pol_->clear_map();
+        if (ok != map_ok_) RCLCPP_WARN(get_logger(), ok ? "height map: receiving" : "height map LOST: walking blind, do not climb");
+        map_ok_ = ok;
+      }
       pol_->step(obs, action, est);
       if (!action.allFinite()) damp("non-finite action");
       for (int i = 0; i < 12; ++i) {
@@ -655,6 +674,10 @@ class HipanLowNode : public rclcpp::Node {
   std::mutex mu_;
   unitree_go::msg::LowState ls_;
   double ls_time_ = 0, topic_cmd_time_ = -1e9;
+  rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr map_sub_;
+  std::vector<float> map_in_;
+  double map_time_ = -1e9;
+  bool map_ok_ = false;
   bool have_ls_ = false;
   std::array<float, 5> topic_cmd_{};
   // control

@@ -64,6 +64,7 @@ inline void roll_pitch(float w, float x, float y, float z, float& roll, float& p
 class Policy {
  public:
   int H = 0, D = 0, EST = 0;
+  int M = 0;  // local height map entries (288: heights + validity flags), 0 = blind student
   std::array<float, 12> default_q{}, offset{}, scale{}, kp{}, kd{};
 
   explicit Policy(const std::string& path) {
@@ -71,10 +72,16 @@ class Policy {
     if (!f) throw std::runtime_error("cannot open " + path);
     char magic[4];
     f.read(magic, 4);
-    if (std::memcmp(magic, "HPL1", 4) != 0) throw std::runtime_error("bad weights magic");
+    const bool map = std::memcmp(magic, "HPL2", 4) == 0;
+    if (!map && std::memcmp(magic, "HPL1", 4) != 0) throw std::runtime_error("bad weights magic");
     int32_t hdr[3];
     f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
     H = hdr[0], D = hdr[1], EST = hdr[2];
+    if (map) {
+      int32_t m;
+      f.read(reinterpret_cast<char*>(&m), 4);
+      M = m;
+    }
     for (auto* a : {&default_q, &offset, &scale, &kp, &kd}) f.read(reinterpret_cast<char*>(a->data()), 12 * 4);
     int32_t n;
     f.read(reinterpret_cast<char*>(&n), 4);
@@ -88,9 +95,14 @@ class Policy {
       W_.push_back(W);
       b_.push_back(b);
     }
-    if (!f || n != 8) throw std::runtime_error("truncated weights");
+    if (!f || n != (M ? 11 : 8)) throw std::runtime_error("truncated weights");
     hist_ = Mat::Zero(H, D);
+    map_ = Vec::Zero(M);
   }
+
+  // latest local height map (deploy/local_height.py); all zeros = no map (5 % of the training robots had none)
+  void set_map(const float* m) { for (int i = 0; i < M; ++i) map_[i] = m[i]; }
+  void clear_map() { map_.setZero(); }
 
   void reset() { filled_ = false; }
 
@@ -112,13 +124,15 @@ class Policy {
     Vec e = elu(lin(0, x));
     e = elu(lin(1, e));
     Vec z = lin(2, e);
-    est = lin(3, z);
-    Vec p(z.size() + est.size() + D);
-    p << z, est, hist.row(H - 1).transpose();
-    p = elu(lin(4, p));
-    p = elu(lin(5, p));
-    p = elu(lin(6, p));
-    action = lin(7, p);
+    const int o = M ? 3 : 0;  // layers: enc 0-2, (map encoder 3-5), motion, pi
+    est = lin(3 + o, z);
+    Vec p(z.size() + (M ? W_[5].rows() : 0) + est.size() + D);
+    if (M) p << z, lin(5, elu(lin(4, elu(lin(3, map_))))), est, hist.row(H - 1).transpose();
+    else p << z, est, hist.row(H - 1).transpose();
+    p = elu(lin(4 + o, p));
+    p = elu(lin(5 + o, p));
+    p = elu(lin(6 + o, p));
+    action = lin(7 + o, p);
   }
 
  private:
@@ -126,6 +140,7 @@ class Policy {
   std::vector<Mat> W_;
   std::vector<Vec> b_;
   Mat hist_;
+  Vec map_;
   bool filled_ = false;
 };
 

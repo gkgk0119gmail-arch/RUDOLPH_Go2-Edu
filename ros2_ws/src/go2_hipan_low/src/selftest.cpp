@@ -17,15 +17,21 @@ int main(int argc, char** argv) {
   int32_t hdr[4];
   f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
   const int T = hdr[0], D = hdr[1], A = hdr[2], E = hdr[3];
-  std::vector<float> obs(T * D), act(T * A), est(T * E);
+  std::vector<float> obs(T * D), act(T * A), est(T * E), map(T * pol.M);  // HPT2: the maps follow
   f.read(reinterpret_cast<char*>(obs.data()), obs.size() * 4);
   f.read(reinterpret_cast<char*>(act.data()), act.size() * 4);
   f.read(reinterpret_cast<char*>(est.data()), est.size() * 4);
+  f.read(reinterpret_cast<char*>(map.data()), map.size() * 4);
+  if (!f) {
+    std::printf("test file too short\n");
+    return 1;
+  }
 
   float max_a = 0, max_e = 0, max_fk = 0;
   hipan::Vec a, e, o(D);
   for (int t = 0; t < T; ++t) {
     for (int i = 0; i < D; ++i) o[i] = obs[t * D + i];
+    if (pol.M) pol.set_map(&map[t * pol.M]);
     pol.step(o, a, e);
     for (int i = 0; i < A; ++i) max_a = std::max(max_a, std::abs(a[i] - act[t * A + i]));
     for (int i = 0; i < E; ++i) max_e = std::max(max_e, std::abs(e[i] - est[t * E + i]));

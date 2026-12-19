@@ -52,6 +52,8 @@ ap.add_argument("--vy", type=float, default=0.4)
 ap.add_argument("--wz", type=float, default=1.2)
 ap.add_argument("--h", type=float, nargs=2, default=[0.12, 0.36])
 ap.add_argument("--roll", type=float, default=0.5, help="max |roll| command")
+ap.add_argument("--stairs", action="store_true",
+                help="stair_cmd.py drives where the voxel path climbs or drops (only with the v8dp walker + local_height_node.py)")
 ap.add_argument("--smooth", type=float, default=1.0, help="per-step fraction toward the new command (1 = none)")
 args = ap.parse_args()
 LO = np.array([args.vx[0], -args.vy, -args.wz, args.h[0], -args.roll], np.float32)
@@ -155,6 +157,15 @@ node.create_subscription(Odometry, "/Odometry", on_odom, 10)
 node.create_subscription(Image, args.depth_topic, on_depth, 2)
 node.create_subscription(Float32MultiArray, "/hipan/debug", on_dbg, 10)
 node.create_subscription(CameraInfo, "/camera/depth/camera_info", on_info, 2)
+STAIR = None
+if args.stairs:
+    from stair_cmd import StairCommand, known_ahead
+
+    STAIR = StairCommand()
+    node.create_subscription(PathMsg, "/rudolph/path_odom", lambda m: S.__setitem__("vpath", (time.time(), np.array(
+        [(p.pose.position.x, p.pose.position.y, p.pose.position.z) for p in m.poses]).reshape(-1, 3))), 2)
+    node.create_subscription(Float32MultiArray, "/hipan/local_map", lambda m: S.__setitem__("lmap", (
+        time.time(), known_ahead(m.data))), 2)
 node.create_subscription(PoseStamped, "/goal_pose", on_goal, 2)
 pub = node.create_publisher(Float32MultiArray, "/hipan/cmd" if args.live else "/hipan/cmd_shadow", 10)
 if PL is not None:
@@ -269,6 +280,17 @@ try:
         a = pol.step(depth, x)
         raw_cmd = pol.to_command(a)
         cmd = np.clip(c_prev + args.smooth * (np.clip(raw_cmd, LO, HI) - c_prev), LO, HI)
+        if STAIR is not None:                                      # the student keeps running (memory), its command is replaced
+            vp, lm = S.get("vpath"), S.get("lmap")
+            path = vp[1] if vp and now - vp[0] < 6.0 else np.zeros((0, 3))
+            sc = STAIR.update(path, (px, py, yaw), lm[1] if lm and now - lm[0] < 0.35 else None)
+            if sc is not None:
+                cmd = sc.copy()
+                cmd[3] = np.clip(cmd[3], c_prev[3] - 0.02, c_prev[3] + 0.02)      # 0.2 m/s: stand up before the first step
+                if cmd[3] < 0.31 and not STAIR.entered:
+                    cmd[0] = 0.0
+                if n % 5 == 0:
+                    node.get_logger().info("stairs: %s" % STAIR.why)
         pub.publish(Float32MultiArray(data=cmd.tolist()))
         t_out = time.time()
         lat = [(d_rx - d_st) * 1e3, (t_in - d_rx) * 1e3, (t_out - t_in) * 1e3]
