@@ -860,6 +860,27 @@ class HipanLowV11EnvCfg(HipanLowV10EnvCfg):
         self.rewards.track_vel.weight = 0.8
 
 
+def fine_tracking(env, command_name, scale, yaw: bool = False):
+    """Second, narrow tracking kernel off the stair / ramp columns. With scale 0.15 a robot 20 % too slow sideways (0.06 m/s)
+    still collects 98 % of track_vel, so nothing pulls it to the commanded speed."""
+    f = track_yaw if yaw else track_lin_vel
+    return f(env, command_name, scale) * (~terrain_kind_mask(env, STAIR_TERRAINS + SLOPE_TERRAINS)).float()
+
+
+@configclass
+class HipanLowV13EnvCfg(HipanLowV11EnvCfg):
+    """Fine-tune from teacher_v12 (mirror loss kept). Teachers v11 / v12 already walk at 77 / 82 % sideways and turn at
+    79-90 / 77-83 % of the command, their students the same: the missing speed is the teacher's. ONE change: narrow kernels
+    (sigma ~0.14 m/s, ~0.24 rad/s) on flat, rough and hole columns."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards.track_vel_fine = RewTerm(func=fine_tracking, weight=0.4, params={
+            "command_name": "base_velocity", "scale": 0.02})
+        self.rewards.track_yaw_fine = RewTerm(func=fine_tracking, weight=0.3, params={
+            "command_name": "base_velocity", "scale": 0.06, "yaw": True})
+
+
 @configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):

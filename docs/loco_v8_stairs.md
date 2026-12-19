@@ -5,7 +5,8 @@ and in `sim/results/hipan_low/stairs/`. Student tests: fixed 20 ms control delay
 
 | Model | What it is | Use |
 |---|---|---|
-| `v8dc` | blind, same C++ interface as v7c; `deploy/weights/hipan_low_student_v8dc.bin` | candidate for the robot: ramps, descents, steps up to 0.10 m |
+| `v11c` | blind, same C++ interface as v7c; `deploy/weights/hipan_low_student_v11c.bin` | next to try on the robot, flat floor only (2026-12-20); not yet walked |
+| `v8dc` | blind, same C++ interface; `deploy/weights/hipan_low_student_v8dc.bin` | walked on the robot 2026-12-19; fell when stopped on a ~16 cm step |
 | `v8c` | blind, distilled before the delay fix; bins exported | better speed / turn tracking than v8dc, weaker on stairs and ramps |
 | `v8dp` | also reads a local height map; `sim/weights/go2_hipan_low_student_v8dp.pt` | climbing stairs; exported (`hipan_low_student_v8dp.bin`, C++ = torch to 1e-6), reads `/hipan/local_map` |
 
@@ -111,3 +112,26 @@ and right turns keep drifting apart because nothing ties them together.
 v12 (`Go2-HiPAN-Low-V12`): v11 + left-right mirror loss in PPO and mirrored samples in the distillation (`sim/go2_lab/mirror.py`).
 `sim/scripts/check_mirror.py` on teacher v11: action error 0.16 with the mirror, 5.14 without it, and larger than 0.16 whenever any one
 of its 13 parts is left out.
+
+### v12: symmetric, but not adopted (2026-12-20)
+Simulation, students, 20 ms delay, same tests as above (stop test 2048 robots per direction).
+
+| | v8dc | v11c | v12c |
+|---|---|---|---|
+| stop test, rolled over going up / down | 3.0 / 1.3 % | **0.9 / 0.5 %** | 3.2 / 0.6 % |
+| forward | 85 % | **96 %** | 92 % |
+| side | **83 %** | 75 % | 80 % |
+| turn left / right | 86 / 81 % | 91 / 76 % | 83 / 80 % |
+| climb 0.14 m / descend 0.16 m steps | 11 / 57 % | 42 / **93 %** | 47 / 85 % |
+
+The mirror loss did its job (left-right gap 15 -> 3 points), but the stops going up are back at the v8dc level. **v11c stays the
+best on stops; neither reaches v8dc sideways, so v7c stays the default on the remote.**
+
+Where the two faults come from:
+- Speed: the teacher. Measured / commanded, clean contacts, teacher -> student: v11 side 77 -> 76 %, turns 90 / 79 -> 91 / 76 %;
+  v12 side 82 -> 80 %, turns 77 / 83 -> 83 / 80 %. The kernel is too wide (scale 0.15): 20 % too slow sideways costs 2 % of the reward.
+- Stops: mostly the distillation. Rolled over going up, teacher (512 robots) -> student (2048): v10 0 -> 2.5 %, v12 0.6 -> 3.2 %;
+  v11 0.4 -> 0.9 % is the exception.
+
+v13 (`Go2-HiPAN-Low-V13`, from teacher v12): a second, narrow velocity / yaw kernel off the stair and ramp columns; distillation with
+`--stop_weight 3` (stopped robots count 4x) and 2500 instead of 1500 iterations.

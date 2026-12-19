@@ -37,7 +37,8 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveI
             "-o", "ControlPath=" + os.path.expanduser("~/.ssh/cm-rudolph-%r@%h:%p"), "-o", "ControlPersist=120"]
 JOBS = [("sensors", "센서만"), ("slam", "SLAM"), ("low", "하위 보행"), ("nav", "항법"), ("search", "수색")]
 LOW_INFO = {                                                             # walking models, newest first
-    "v8dc": "12-19 새 모델, 실로봇 첫 시험. 경사로·낮은 단·내려가기 강함, 회전이 약함. 건물 계단 오르기 금지",
+    "v11c": "12-20 시험용, 실로봇에서 아직 안 걸어봄. 평지에서만. 시뮬: 계단에서 멈춰도 거의 안 넘어짐, 전진 정확, 옆걸음·오른쪽 회전 약함",
+    "v8dc": "12-19 실로봇에서 16 cm 계단에 올렸다가 넘어짐. 회전이 약함. 계단 금지",
     "v8c": "12-18. v8dc 보다 속도·회전이 정확, 계단·경사로는 약함",
     "v7c": "11-30. 앞뒤 하중 균형 고침. 몸 높이 0.20 m 이상에서",
     "v6c": "11-29. 높은 자세 회전 보강. 가만히 서 있다 넘어진 적 있음 (멈출 때 L2+A)",
@@ -233,6 +234,7 @@ class Panel(QMainWindow):
         self.low_model = QComboBox()
         self.low_model.setEditable(True)
         self.low_model.addItems(LOW_ORDER)                  # replaced by the models found on the NX (status low_models)
+        self.low_model.setCurrentText("v7c")                # the one proven on the robot; newer ones must be chosen
         self.low_model.setToolTip("\n".join("%s: %s" % kv for kv in LOW_INFO.items())
                                   + "\n목록 = NX 의 deploy/weights/hipan_low_student_<이름>.bin")
         self.low_src = QComboBox()

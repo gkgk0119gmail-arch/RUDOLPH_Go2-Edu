@@ -42,6 +42,8 @@ ap.add_argument("--local_map", action="store_true",
                 help="perceptive student: also sees a noisy, late local height grid (go2_lab/local_map.py)")
 ap.add_argument("--init", help="start from this student (DAgger with the student acting from the first step)")
 ap.add_argument("--uniform_levels", action="store_true", help="random terrain level at every reset instead of the curriculum")
+ap.add_argument("--stop_weight", type=float, default=0.0,
+                help="extra loss weight while the velocity command is 0 (teachers roll over in 0-0.6 %% of the stops on stairs, students in up to 3 %%)")
 ap.add_argument("--mirror", action="store_true", help="half of every batch left-right mirrored (blind students only)")
 add_launcher_args(ap)
 args = ap.parse_args()
@@ -76,7 +78,7 @@ with launch_simulation(cfg, args):
     from go2_lab import mirror
     from go2_lab.rl_compat import make_runner
 
-    from go2_lab.hipan_low import motion_state
+    from go2_lab.hipan_low import _still as still, motion_state
     from go2_lab.hipan_student import EST, H, HipanMapStudent, HipanStudent, History
 
     torch.manual_seed(args.seed)
@@ -129,7 +131,8 @@ with launch_simulation(cfg, args):
                 m_t = motion_state(u).clone()
                 a_s, _ = net(*h)
                 X.append(h); A.append(a_t); M.append(m_t)
-                W.append(1.0 + args.low_weight * (u.command_manager.get_command("base_height")[:, 0] < 0.18).float())
+                W.append(1.0 + args.low_weight * (u.command_manager.get_command("base_height")[:, 0] < 0.18).float()
+                         + args.stop_weight * still(u, "base_velocity").float())
                 use_t = torch.rand(n, 1, device=dev) < beta
                 obs, _, done, _ = venv.step(torch.where(use_t, a_t, a_s))
                 hist.reset(done)
