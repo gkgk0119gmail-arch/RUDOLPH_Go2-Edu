@@ -41,6 +41,7 @@ ap.add_argument("--contact_noise", action="store_true",
 ap.add_argument("--local_map", action="store_true",
                 help="perceptive student: also sees a noisy, late local height grid (go2_lab/local_map.py)")
 ap.add_argument("--init", help="start from this student (DAgger with the student acting from the first step)")
+ap.add_argument("--uniform_levels", action="store_true", help="random terrain level at every reset instead of the curriculum")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -54,6 +55,12 @@ cfg.commands.base_roll.start = cfg.commands.base_roll.full
 if getattr(cfg.curriculum, "command_levels", None) is not None:
     cfg.curriculum.command_levels = None
 cfg.curriculum.penalty_scale = None
+if args.uniform_levels:
+    from go2_lab.hipan_low import uniform_levels
+
+    cfg.curriculum.terrain_levels.func = uniform_levels
+    cfg.curriculum.terrain_levels.params = {}
+    cfg.scene.terrain.max_init_terrain_level = None
 if args.delay_max > 0:
     from go2_lab.crouch import delayed_action
 

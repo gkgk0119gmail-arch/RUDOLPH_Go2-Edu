@@ -801,6 +801,17 @@ def course_tilt(env, limit: float = 0.8):
     return (roll_pitch(env).abs().amax(1) > limit) & terrain_kind_mask(env, STAIR_TERRAINS + SLOPE_TERRAINS)
 
 
+def uniform_levels(env, env_ids):
+    """Curriculum term: a random terrain level at every reset. terrain_levels_vel demotes a robot that covers less than
+    half of |command| x episode length, so stop-and-go commands pushed the stairs down (v9 teacher level 3.1, its first
+    student 2.3 = ~0.08 m risers) and stops on 0.16 m steps were hardly practised."""
+    t = env.scene.terrain
+    ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+    t.terrain_levels[ids] = torch.randint_like(t.terrain_levels[ids], t.max_terrain_level)
+    t.env_origins[ids] = t.terrain_origins[t.terrain_levels[ids], t.terrain_types[ids]]
+    return t.terrain_levels.float().mean()
+
+
 @configclass
 class HipanLowV9EnvCfg(HipanLowV8dEnvCfg):
     """Fine-tune from teacher_v8d: stop anywhere on a stair. Real Go2 2026-12-19 (v8dc): FL stood on a ~16 cm step as the
