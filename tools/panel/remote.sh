@@ -19,10 +19,11 @@
 #     logs                   작업 로그들 tail -F (연결 하나로 계속)
 #     start sensors          Hesai + RealSense (848x480 항법 시야)
 #     start slam             FAST-LIO2 + Hesai + RealSense 848x480 (센서 포함, rviz 없음)
-#     start low <v6c|v3c|old|..> <remote|topic>   HiPAN 하위 보행 LIVE (스포츠 모드 해제·로봇 누운 상태)
+#     start low <v8dc|v7c|v6c|..> <remote|topic>   HiPAN 하위 보행 LIVE (스포츠 모드 해제·로봇 누운 상태)
 #     start nav [x y] [v] [plan|direct] [최대속도]   HiPAN 항법 LIVE (전진 최대 기본 0.5 m/s, 회전 0.8, 완화 0.6). x y 없으면 /goal_pose(수색·rviz)가 목표.
 #                            plan(기본) = 경로 계획(clearance_map: 막힘/숙여 통과/통과 지도 + Dijkstra, 2 m 앞 경유점)
 #     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감). 단서 해석기(rd_parser)가 없으면 먼저 띄움
+#     switch <모델>          리모컨 L1+L2+R1+R2 전환이 쓸 보행 모델 (deploy/switch_model.txt, 다음 전환부터)
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
 #     savemap [이름]         SLAM 맵 저장 (map_accumulator, 없으면 pgo → maps/<이름>.pcd, 이름 없으면 시각)
 #     explore stop [이름]    탐사 종료: 항법 정지(제자리 서기) → 3D 지도 + 2.5D 지형 + 수색 상태 저장 (maps/<이름>*) → 수색 정지
@@ -145,6 +146,15 @@ status)
         case "$a" in weights:=*) w="${a##*/}"; w="${w%.bin}"; w="${w#hipan_low_}"; w="${w#student_}"; [ "$w" = student ] && w=old ;; cmd_source:=*) src="${a#cmd_source:=}" ;; esac
     done
     echo "low_model=$w"; echo "low_src=$src"
+    # NX 에 있는 보행 모델 (제어판 목록), 리모컨 전환이 쓸 모델
+    ms=""
+    for f in "$ROOT"/deploy/weights/hipan_low_student*.bin; do
+        m="${f##*/hipan_low_student}"; m="${m%.bin}"
+        case "$m" in *_test) continue ;; "") m=old ;; *) m="${m#_}" ;; esac
+        [ -f "$f" ] && ms="$ms$m,"
+    done
+    echo "low_models=${ms%,}"
+    sm=""; [ -f "$ROOT/deploy/switch_model.txt" ] && read -r sm _ < "$ROOT/deploy/switch_model.txt"; echo "switch_model=$sm"
     if ping -c1 -W1 192.168.123.161 >/dev/null 2>&1; then echo go2=1; else echo go2=0; fi
     read -r l _ < /proc/loadavg; echo "load=$l"
     t=0; for z in /sys/class/thermal/thermal_zone*; do
@@ -360,6 +370,11 @@ tunnel)
     # 연결이 끊기면 echo 가 SIGPIPE 로 끝나 남지 않는다
     while sleep 5; do echo || exit 0; done
     ;;
+switch)
+    m="${2:-}"
+    [[ "$m" =~ ^[A-Za-z0-9]+$ ]] && [ "$m" != old ] || { echo "✗ 모델 이름: $m"; exit 1; }
+    [ -f "$ROOT/deploy/weights/hipan_low_student_$m.bin" ] || { echo "✗ 가중치 없음: hipan_low_student_$m.bin"; exit 1; }
+    echo "$m" > "$ROOT/deploy/switch_model.txt" && echo "✓ 리모컨 전환(L1+L2+R1+R2) 모델 = $m (다음 전환부터)" | tee -a "$JOB_LOG" ;;
 usage)
     light
     for f in start_sensors.sh slam_mapping.sh deploy/start_hipan_live.sh deploy/stop_hipan_low.sh deploy/nav_live.sh deploy/mode_switch.py deploy/rudolph_search.py; do

@@ -36,6 +36,15 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveI
             "-o", "ServerAliveCountMax=2", "-o", "ControlMaster=auto",
             "-o", "ControlPath=" + os.path.expanduser("~/.ssh/cm-rudolph-%r@%h:%p"), "-o", "ControlPersist=120"]
 JOBS = [("sensors", "센서만"), ("slam", "SLAM"), ("low", "하위 보행"), ("nav", "항법"), ("search", "수색")]
+LOW_INFO = {                                                             # walking models, newest first
+    "v8dc": "12-19 새 모델, 실로봇 첫 시험. 경사로·낮은 단·내려가기 강함, 회전이 약함. 건물 계단 오르기 금지",
+    "v8c": "12-18. v8dc 보다 속도·회전이 정확, 계단·경사로는 약함",
+    "v7c": "11-30. 앞뒤 하중 균형 고침. 몸 높이 0.20 m 이상에서",
+    "v6c": "11-29. 높은 자세 회전 보강. 가만히 서 있다 넘어진 적 있음 (멈출 때 L2+A)",
+    "v3c": "11-27",
+    "old": "11-26",
+}
+LOW_ORDER = list(LOW_INFO)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
 
 GREEN, RED, GREY, ORANGE = "#1f9d55", "#d64545", "#8a8f98", "#d97a00"
@@ -223,8 +232,9 @@ class Panel(QMainWindow):
         h = row(3, "low", "하위 보행")
         self.low_model = QComboBox()
         self.low_model.setEditable(True)
-        self.low_model.addItems(["v6c", "v3c", "old"])  # v6c (11-29): tall turns fixed; NX has these .bin
-        self.low_model.setToolTip("deploy/weights/hipan_low_student_<이름>.bin — v6c: 높은 자세 회전 보강(권장), v3c: 11-27, old: 11-26")
+        self.low_model.addItems(LOW_ORDER)                  # replaced by the models found on the NX (status low_models)
+        self.low_model.setToolTip("\n".join("%s: %s" % kv for kv in LOW_INFO.items())
+                                  + "\n목록 = NX 의 deploy/weights/hipan_low_student_<이름>.bin")
         self.low_src = QComboBox()
         self.low_src.addItem("리모컨 + 항법", "topic")      # 스틱을 움직이는 동안은 리모컨, 놓으면 항법 명령 (없으면 제자리 서기)
         self.low_src.addItem("리모컨만", "remote")
@@ -235,6 +245,7 @@ class Panel(QMainWindow):
         btn(h, "시작", self.low_start)
         b = btn(h, "앉히고 종료", lambda: self.cmd(["stop", "low"]), "걸어서 서기 → 천천히 앉기 → 종료")
         b.setStyleSheet("font-weight:bold")
+        btn(h, "리모컨 전환에 쓰기", self.low_switch, "리모컨 L1+L2+R1+R2 를 1.5초 누르면 시작되는 모델을 왼쪽 모델로 바꿈")
 
         h = row(4, "nav", "항법")
         self.nav_follow = QCheckBox("수색 목표")
@@ -379,12 +390,29 @@ class Panel(QMainWindow):
         if self.ask("내장 보행 다시 켜기", "하위 보행 노드가 꺼져 있고, 로봇이 누워 있나요?"):
             self.cmd(["mode", "restore"])
 
+    def low_switch(self):
+        m = self.low_model.currentText().strip()
+        if self.ask("리모컨 전환 모델", "리모컨 L1+L2+R1+R2 로 시작할 모델을 바꿉니다: %s → %s\n%s"
+                    % (self.st.get("switch_model") or "?", m, LOW_INFO.get(m, ""))):
+            self.cmd(["switch", m])
+
+    def fill_models(self, st):
+        """Model list = what the NX has, known ones first; the user's choice stays."""
+        have = [m for m in st.get("low_models", "").split(",") if m]
+        items = [m for m in LOW_ORDER if m in have] + sorted(m for m in have if m not in LOW_ORDER)
+        if not items or items == [self.low_model.itemText(i) for i in range(self.low_model.count())]:
+            return
+        cur = self.low_model.currentText().strip()
+        self.low_model.clear()
+        self.low_model.addItems(items)
+        self.low_model.setCurrentText(cur if cur in items else items[0])
+
     def low_start(self):
         m, s = self.low_model.currentText().strip(), self.low_src.currentData()
         if self.ask("하위 보행 시작 (LIVE)",
-                    "모델 %s, 명령: %s\n\n· 내장 보행을 껐나요? (끄기)\n· 로봇이 누워 있고 주변이 비었나요?\n\n"
+                    "모델 %s, 명령: %s\n%s\n\n· 내장 보행을 껐나요? (끄기)\n· 로봇이 누워 있고 주변이 비었나요?\n\n"
                     "시작하면 3 초 동안 일어섭니다. 리모컨 start = 보행, L2+A = 서기/앉기, L2+B = 비상 정지."
-                    % (m, self.low_src.currentText())):
+                    % (m, self.low_src.currentText(), LOW_INFO.get(m, ""))):
             self.cmd(["start", "low", m, s])
 
     def nav_start(self):
@@ -528,6 +556,7 @@ class Panel(QMainWindow):
             self.set_chip("temp", ORANGE if t >= 75 else GREY, "온도 %d°C" % t)
             q = int(st.get("wifi", "0") or 0)
             self.set_chip("wifi", RED if q < 30 else GREY, "Wi-Fi %d/70" % q)
+            self.fill_models(st)
             for k, _ in JOBS:
                 on, tm = st.get(k) == "1", st.get(k + "_tmux") == "1"
                 self.dots[k].setText(dot(GREEN if on else GREY))
@@ -535,6 +564,8 @@ class Panel(QMainWindow):
                 if k == "low" and on:
                     extra = "모델 %s · 명령 %s" % (st.get("low_model") or "?",
                                                 {"remote": "리모컨만", "topic": "리모컨 + 항법"}.get(st.get("low_src"), "?"))
+                elif k == "low" and st.get("switch_model"):
+                    extra = "리모컨 전환: " + st["switch_model"]
                 if k == "slam" and on:
                     extra = "FAST-LIO %s · 라이다 %s · 지형 %s" % ("✓" if st.get("fastlio") == "1" else "…",
                                                               "✓" if st.get("hesai") == "1" else "✗ 꺼짐 (지도 안 쌓임)",
