@@ -1,8 +1,8 @@
 #!/bin/bash
-# v9: teacher v8d -> stop-and-go on stairs + stronger yaw tracking -> blind student v9c (same C++ interface as v7c / v8dc) -> evals
+# V=9 | 10. v9: teacher v8d -> stop-and-go on stairs + stronger yaw tracking -> blind student v9c (same C++ interface as v7c / v8dc) -> evals
 # Shared GPU: ENVS sized to fit beside another job; a guard stops THIS queue's python if the card gets nearly full.
 cd "$(dirname "$0")/.."; unset PYTHONPATH; export OMNI_KIT_ACCEPT_EULA=YES
-PY=${PY:-$HOME/miniconda3/envs/isaac/bin/python}; R=results/hipan_low; E=$R/v9; ST=$R/stairs; W=weights/go2_hipan_low_student; mkdir -p logs $E $ST $R/stop
+PY=${PY:-$HOME/miniconda3/envs/isaac/bin/python}; V=${V:-9}; R=results/hipan_low; E=$R/v$V; ST=$R/stairs; W=weights/go2_hipan_low_student; mkdir -p logs $E $ST $R/stop
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True   # shared card: do not hold fragmented memory
 ENVS=${ENVS:-2560}; MAXMIB=${MAXMIB:-31200}
 room() { # wait until the card has NEED MiB below MAXMIB, three readings 10 s apart
@@ -21,19 +21,23 @@ run() { local out=$1 log=$2 k; shift 2; [ -s "$out" ] && return 0
   for k in 1 2 3 4 5 6; do echo "$(date +%T) $out"; guarded $log "$@"; [ $? = 75 ] || break; done
   [ -s "$out" ] || echo "FAILED $log"; }
 T0=$(ls -v logs/rsl_rl/hipan_low/*_teacher_v8d/model_*.pt | tail -1)
-if ! ls -d logs/rsl_rl/hipan_low/*_teacher_v9 >/dev/null 2>&1; then
-  echo "$(date +%T) train v9 from $T0, $ENVS envs"
-  guarded train_hipan_low_v9 scripts/rl.py train --task Go2-HiPAN-Low-V9 --num_envs $ENVS --max_iterations ${ITERS:-1500} --seed 17 --run_name teacher_v9 \
-    --checkpoint "$(realpath $T0)" ${XTRA:-} || { echo "FAILED train v9"; exit 1; }
-fi
-T=$(ls -v logs/rsl_rl/hipan_low/*_teacher_v9/model_*.pt | tail -1); echo "teacher v9: $T"
+it_of() { basename "$1" .pt | tr -dc 0-9; }
+END=$(( $(it_of $T0) + ${ITERS:-1500} - 1 ))
+last() { ls -t logs/rsl_rl/hipan_low/*_teacher_v$V/model_*.pt 2>/dev/null | head -1; }
+for k in 1 2 3 4 5 6; do   # a training stopped by the guard goes on from its last checkpoint
+  C=$(last); C=${C:-$T0}; LEFT=$(( END - $(it_of $C) )); [ $C = $T0 ] && LEFT=$((LEFT+1)); [ $LEFT -le 0 ] && break
+  echo "$(date +%T) train v$V from $C, $LEFT iterations, $ENVS envs"
+  NEED=${TNEED:-11000} guarded train_hipan_low_v$V scripts/rl.py train --task Go2-HiPAN-Low-V$V --num_envs $ENVS --max_iterations $LEFT --seed 17 --run_name teacher_v$V --checkpoint "$(realpath $C)" ${XTRA:-}
+  rc=$?; [ $rc = 0 ] || [ $rc = 75 ] || { echo "FAILED train v$V"; exit 1; }
+done
+T=$(last); [ -n "$T" ] && [ $(it_of $T) -ge $((END-1)) ] || { echo "FAILED train v$V: stopped at $T"; exit 1; }; echo "teacher v$V: $T"
 find "$(dirname $T)" -name 'model_*.pt' ! -name "$(basename $T)" -delete   # disk: keep the last checkpoint only
-run $R/stop/v9_teacher.json stop_v9_teacher scripts/eval_stop_stairs_hipan_low.py --ckpt $T --delay_ms 20 --out $R/stop/v9_teacher.json
-n=v9c
+run $R/stop/v${V}_teacher.json stop_v${V}_teacher scripts/eval_stop_stairs_hipan_low.py --ckpt $T --delay_ms 20 --out $R/stop/v${V}_teacher.json
+n=v${V}c
 for k in 1 2 3 4 5 6; do   # a distillation stopped by the guard goes on from its last save
   [ -s ${W}_$n.pt ] && break
   I=$(ls -t ${W}_${n}_it*.pt 2>/dev/null | head -1); I=${I:-${W}_v8dc.pt}; echo "$(date +%T) distill $n from $I"
-  guarded distill_$n scripts/distill_hipan_low.py --task Go2-HiPAN-Low-V9 --teacher $T --contact_noise --uniform_levels --init $I --envs ${DENVS:-$ENVS} --iters ${DITERS:-1500} --save_every 100 --out ${W}_$n.pt
+  guarded distill_$n scripts/distill_hipan_low.py --task Go2-HiPAN-Low-V$V --teacher $T --contact_noise --uniform_levels --init $I --envs ${DENVS:-$ENVS} --iters ${DITERS:-1500} --save_every 100 --out ${W}_$n.pt
   [ $? = 75 ] || break
 done
 [ -s ${W}_$n.pt ] || { echo "no student"; exit 1; }
@@ -46,4 +50,4 @@ for C in clean rl_weak; do
 done
 run $E/push_$n.json push_$n scripts/eval_push_hipan_low.py $A --out $E/push_$n.json
 run $E/reversal_$n.json reversal_$n scripts/eval_reversal_hipan_low.py $A --out $E/reversal_$n.json
-echo "$(date +%T) v9 queue done"
+echo "$(date +%T) v$V queue done"

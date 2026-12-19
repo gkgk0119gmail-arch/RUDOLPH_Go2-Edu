@@ -834,6 +834,22 @@ class HipanLowV9EnvCfg(HipanLowV8dEnvCfg):
 
 
 @configclass
+class HipanLowV10EnvCfg(HipanLowV9EnvCfg):
+    """V9 again from teacher_v8d with what its first run got wrong (2026-12-19, results/hipan_low/v9, stop/v9c.json):
+    uniform terrain levels (stop-and-go had lowered the curriculum from 3.8 to 3.1, so 0.16 m steps were rare), penalty on
+    a foot held up x3 (it stayed at ~-0.001 while 14 -> 29 % still froze going down 0.16 m), linear velocity weight
+    0.4 -> 0.6 so that the doubled yaw weight does not eat side walking (v9c side 63 % of the command, v8dc 83 %)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.curriculum.terrain_levels.func = uniform_levels
+        self.curriculum.terrain_levels.params = {}
+        self.scene.terrain.max_init_terrain_level = None
+        self.rewards.foot_held_up.weight = -6.0
+        self.rewards.track_vel.weight = 0.6
+
+
+@configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):
         super().__post_init__()

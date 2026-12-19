@@ -73,4 +73,20 @@ stick on and off at random, 0.16 m risers), rolled over / held a foot up >= 0.5 
 
 The teacher holds feet up too: V8 hardly ever commanded a stop on stairs and charged joint motion during a stop even with a
 foot in the air. `HipanLowV9EnvCfg` changes that (and doubles the yaw tracking weight); training started the same evening.
-Until v9 is tested: no walker on stairs, v7c least of all.
+No walker on stairs until one passes this test, v7c least of all.
+
+### v9: not adopted (2026-12-19, night)
+Same stop test with ~256 robots per cell, random stick, rolled over / held a foot up:
+
+| riser | v8dc up | v9c up | v8dc down | v9c down |
+|---|---|---|---|---|
+| 0.14 m | 1.9 % / 14 % | 3.9 % / 7 % | 0 % / 26 % | 0 % / 40 % |
+| 0.16 m | 7.5 % / 20 % | 6.7 % / 15 % | 1.6 % / 34 % | 2.3 % / 41 % |
+| 0.18 m | 8.7 % / 32 % | 9.9 % / 22 % | 4.2 % / 26 % | 5.8 % / 45 % |
+
+- Falls did not change; feet are held up less going up and more going down.
+- Flat floor, measured / commanded (v8dc -> v9c): turn left 86 -> 94 %, right 82 -> 85 %, forward 85 -> 80 %, **side 83 -> 64 %**.
+  The teacher has it already (side 80 -> 70 %).
+- Causes: stop-and-go robots cover less ground, so the terrain curriculum sent them to lower steps (level 3.8 -> 3.1) and stops on
+  0.16 m were rare; the doubled yaw weight took over from side walking.
+- `HipanLowV10EnvCfg`: from teacher v8d again, uniform terrain levels, foot-held penalty x3, linear velocity weight 0.4 -> 0.6.
