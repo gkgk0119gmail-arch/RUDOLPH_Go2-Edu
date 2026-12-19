@@ -47,3 +47,30 @@ Run (walker with the v8dp weights): `local_height_node.py`, `voxel_node.py --h_u
 ## Limits
 * Test steps are open pyramids with ~10 steps: no side walls, rails, open risers or turns on a landing.
 * Push and reversal tests gave 0 falls for every model, so they do not separate the candidates.
+
+## First walk on the robot, 2026-12-19
+`v8dc` 160 s, then `v7c` 135 s, body height 0.30 m, remote control, no LiDAR mounted. Speeds from `deploy/analyze_walk_log.py`.
+
+| Measured / commanded | v8dc | v7c |
+|---|---|---|
+| forward | 81 % (25 s) | 77 % (1.4 s) |
+| backward | 74 % (1.8 s) | 78 % (2.5 s) |
+| turn left | 86 % (5.0 s) | 93 % (3.9 s) |
+| turn right | 74 % (7.5 s) | 94 % (4.0 s) |
+
+v7c stayed on flat floor. v8dc was driven onto a staircase (first riser ~16 cm): FL stood on the step as the stick was
+released, came off again and stayed up; the robot stood on three feet for 0.7 s and rolled over to the right (tilt stop).
+
+Stop test on stairs, simulation (`sim/scripts/eval_stop_stairs_hipan_low.py`, `sim/results/hipan_low/stop/`, ~64 robots per cell,
+stick on and off at random, 0.16 m risers), rolled over / held a foot up >= 0.5 s:
+
+| | up | down |
+|---|---|---|
+| v7c | 17 % / 48 % | 79 % / 28 % |
+| v8c | 6 % / 52 % | 6 % / 48 % |
+| v8dc | 9 % / 20 % | 5 % / 28 % |
+| teacher v8d | 0 % / 32 % | 0 % / 14 % |
+
+The teacher holds feet up too: V8 hardly ever commanded a stop on stairs and charged joint motion during a stop even with a
+foot in the air. `HipanLowV9EnvCfg` changes that (and doubles the yaw tracking weight); training started the same evening.
+Until v9 is tested: no walker on stairs, v7c least of all.

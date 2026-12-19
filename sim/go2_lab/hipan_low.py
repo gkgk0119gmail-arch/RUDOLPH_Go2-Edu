@@ -758,6 +758,70 @@ class HipanLowV8dEnvCfg(HipanLowV8bEnvCfg):
         delayed_action(self, 0, 8)
 
 
+# --------------------------------------------------------------------------------------------- V9: stopping on stairs
+V9_CMD = dict(stop=0.35, stop_s=(0.5, 3.0), go_s=(0.6, 6.0))
+
+
+class StopGoVelocityCommand(StairVelocityCommand):
+    """StairVelocityCommand; on stair / ramp columns a share ``stop`` of the commands is 0 for ``stop_s`` and walking
+    commands last ``go_s`` only, so the robot is stopped with its feet anywhere on a flight."""
+
+    def _resample_command(self, env_ids):
+        super()._resample_command(env_ids)
+        ids = torch.arange(self.num_envs, device=self.device)[env_ids]
+        ids = ids[terrain_kind_mask(self._env, STAIR_TERRAINS + SLOPE_TERRAINS)[ids]]
+        if len(ids) == 0:
+            return
+        stop = torch.rand(len(ids), device=self.device) < V9_CMD["stop"]
+        r = lambda ab: torch.empty(len(ids), device=self.device).uniform_(*ab)  # noqa: E731
+        self.is_standing_env[ids] = stop
+        self.time_left[ids] = torch.where(stop, r(V9_CMD["stop_s"]), r(V9_CMD["go_s"]))
+
+
+def _still(env, command_name):
+    cmd = env.command_manager.get_command(command_name)
+    return (cmd[:, :2].norm(dim=1) < 0.05) & (cmd[:, 2].abs() < 0.05)
+
+
+def stand_still_on_feet(env, command_name, sensor_cfg: SceneEntityCfg, settled_s: float = 0.2):
+    """stand_still_motion, but only once all four feet have been down for ``settled_s``: putting a raised foot down
+    after a stop must not cost anything."""
+    ct = _t(env.scene.sensors[sensor_cfg.name].data.current_contact_time)[:, sensor_cfg.body_ids]
+    return stand_still_motion(env, command_name) * (ct.amin(1) > settled_s).float()
+
+
+def foot_held_up(env, command_name, sensor_cfg: SceneEntityCfg, max_s: float = 0.25, cap: float = 1.0):
+    """Penalty: sum over feet of clip(air time - max_s, 0, cap) while the velocity command is 0."""
+    air = _t(env.scene.sensors[sensor_cfg.name].data.current_air_time)[:, sensor_cfg.body_ids]
+    return (air - max_s).clamp(0.0, cap).sum(1) * _still(env, command_name).float()
+
+
+def course_tilt(env, limit: float = 0.8):
+    """Termination on stair / ramp columns: |roll| or |pitch| beyond the limit at which the robot's node cuts the motors."""
+    return (roll_pitch(env).abs().amax(1) > limit) & terrain_kind_mask(env, STAIR_TERRAINS + SLOPE_TERRAINS)
+
+
+@configclass
+class HipanLowV9EnvCfg(HipanLowV8dEnvCfg):
+    """Fine-tune from teacher_v8d: stop anywhere on a stair. Real Go2 2026-12-19 (v8dc): FL stood on a ~16 cm step as the
+    stick was released, came off again and stayed up; the robot stood still on three feet for 0.7 s and rolled over.
+    V8 hardly ever commanded a stop on stair columns and charged joint motion during a stop even with a foot in the air.
+    Changes: stop-and-go commands on courses, no motion penalty until four feet are down, penalty on a foot held up while
+    stopped, 0.8 rad tilt ends the episode on courses. Also yaw tracking weight x2: v8dc turned right at 74 % of the
+    command on the robot (81 % in sim, 91 % left)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        feet_s = SceneEntityCfg("contact_forces", body_names=FEET)
+        self.commands.base_velocity.class_type = StopGoVelocityCommand
+        self.rewards.stand_still.func = stand_still_on_feet
+        self.rewards.stand_still.params = {"command_name": "base_velocity", "sensor_cfg": feet_s}
+        self.rewards.foot_held_up = RewTerm(func=foot_held_up, weight=-2.0, params={
+            "command_name": "base_velocity", "sensor_cfg": feet_s})
+        self.rewards.track_yaw.weight = 0.4
+        self.terminations.course_tilt = DoneTerm(func=course_tilt)
+
+
 @configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):
