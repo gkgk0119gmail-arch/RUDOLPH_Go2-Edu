@@ -5,7 +5,8 @@ and in `sim/results/hipan_low/stairs/`. Student tests: fixed 20 ms control delay
 
 | Model | What it is | Use |
 |---|---|---|
-| `v11c` | blind, same C++ interface as v7c; `deploy/weights/hipan_low_student_v11c.bin` | next to try on the robot, flat floor only (2026-12-20); not yet walked |
+| `v13c` | blind, same C++ interface as v7c; `deploy/weights/hipan_low_student_v13c.bin` | next to try on the robot, flat floor first (2026-12-20); not yet walked |
+| `v11c` | blind, same C++ interface; `deploy/weights/hipan_low_student_v11c.bin` | replaced by v13c |
 | `v8dc` | blind, same C++ interface; `deploy/weights/hipan_low_student_v8dc.bin` | walked on the robot 2026-12-19; fell when stopped on a ~16 cm step |
 | `v8c` | blind, distilled before the delay fix; bins exported | better speed / turn tracking than v8dc, weaker on stairs and ramps |
 | `v8dp` | also reads a local height map; `sim/weights/go2_hipan_low_student_v8dp.pt` | climbing stairs; exported (`hipan_low_student_v8dp.bin`, C++ = torch to 1e-6), reads `/hipan/local_map` |
@@ -135,3 +136,27 @@ Where the two faults come from:
 
 v13 (`Go2-HiPAN-Low-V13`, from teacher v12): a second, narrow velocity / yaw kernel off the stair and ramp columns; distillation with
 `--stop_weight 3` (stopped robots count 4x) and 2500 instead of 1500 iterations.
+
+### v13: the one to try on the robot (2026-12-20)
+Simulation, student, 20 ms delay, same tests (stop test 2048 robots per direction, 0.10-0.18 m steps).
+
+| | v7c | v8dc | v11c | v12c | v13c |
+|---|---|---|---|---|---|
+| stop test, rolled over going up | 15.3 % | 3.0 % | 0.9 % | 3.2 % | **0.6 %** |
+| stop test, rolled over going down | 70.1 % | 1.3 % | **0.5 %** | 0.6 % | **0.5 %** |
+| forward | 93 % | 85 % | **96 %** | 92 % | 89 % |
+| side | 82 % | **83 %** | 75 % | 80 % | 82 % |
+| turn left / right | **91 / 92 %** | 86 / 81 % | 91 / 76 % | 83 / 80 % | 88 / 85 % |
+| falls walking forward on rough floor | 23 % | 14 % | 11 % | 10 % | **8 %** |
+| climb 0.14 / 0.16 m steps | 0 / 0 % | 11 / 2 % | 42 / 14 % | 47 / 19 % | **50 / 27 %** |
+| descend 0.16 m steps | 19 % | 57 % | **93 %** | 85 % | 85 % |
+| ramp up 25 / 30 deg | 2 / 0 % | 91 / 7 % | 84 / 49 % | 97 / 43 % | **100 / 72 %** |
+
+At body height 0.12 m, where v8dc and v11c hardly turned (left 42 / 30 %), v13c turns at 76 / 80 %.
+Against the rule set before the run (stops clearly better than v8dc, side and turns no worse): passed, side being equal within
+about a point. Two things are weaker than another walker: forward 89 % (v11c 96 %), and 11 % falls going down 0.18 m steps
+(v11c 2 %). A foot is still held up after a fifth of the stops going down. The narrow kernels did not raise the teacher
+itself much (side 82 -> 81 %, turns 77 / 83 -> 81 / 89 %).
+
+It cannot climb building stairs (0.16 m: 27 %). Order on the robot: flat, ramp up to 20 deg, one step of 0.10 m or less. The
+remote keeps v7c until v13c has walked on the flat.

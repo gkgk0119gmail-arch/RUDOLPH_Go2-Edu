@@ -37,7 +37,8 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveI
             "-o", "ControlPath=" + os.path.expanduser("~/.ssh/cm-rudolph-%r@%h:%p"), "-o", "ControlPersist=120"]
 JOBS = [("sensors", "센서만"), ("slam", "SLAM"), ("low", "하위 보행"), ("nav", "항법"), ("search", "수색")]
 LOW_INFO = {                                                             # walking models, newest first
-    "v11c": "12-20 시험용, 실로봇에서 아직 안 걸어봄. 평지에서만. 시뮬: 계단에서 멈춰도 거의 안 넘어짐, 전진 정확, 옆걸음·오른쪽 회전 약함",
+    "v13c": "12-20 시험용, 실로봇에서 아직 안 걸어봄. 평지부터. 시뮬: 계단에서 멈춰도 거의 안 넘어짐, 좌우 회전 고름, 전진은 v7c 보다 조금 느림",
+    "v11c": "12-20 시험용, v13c 로 대체",
     "v8dc": "12-19 실로봇에서 16 cm 계단에 올렸다가 넘어짐. 회전이 약함. 계단 금지",
     "v8c": "12-18. v8dc 보다 속도·회전이 정확, 계단·경사로는 약함",
     "v7c": "11-30. 앞뒤 하중 균형 고침. 몸 높이 0.20 m 이상에서",

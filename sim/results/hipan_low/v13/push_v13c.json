@@ -1,0 +1,726 @@
+{
+ "ckpt": "logs/rsl_rl/hipan_low/2026-12-20_06-03-44_teacher_v13/model_25486.pt",
+ "student": "weights/go2_hipan_low_student_v13c.pt",
+ "rows": [
+  {
+   "height": 0.28,
+   "cmd": "stand",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.302,
+    0.294,
+    0.199,
+    0.205
+   ],
+   "rear_min_after": [
+    0.195,
+    0.205
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "stand",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.299,
+    0.309,
+    0.195,
+    0.198
+   ],
+   "rear_min_after": [
+    0.189,
+    0.163
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "stand",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.302,
+    0.3,
+    0.196,
+    0.202
+   ],
+   "rear_min_after": [
+    0.18,
+    0.144
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "stand",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.292,
+    0.304,
+    0.202,
+    0.201
+   ],
+   "rear_min_after": [
+    0.18,
+    0.095
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "stand",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.3,
+    0.304,
+    0.19,
+    0.206
+   ],
+   "rear_min_after": [
+    0.171,
+    0.154
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "side",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.248,
+    0.266,
+    0.238,
+    0.248
+   ],
+   "rear_min_after": [
+    0.185,
+    0.211
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "side",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.256,
+    0.265,
+    0.232,
+    0.247
+   ],
+   "rear_min_after": [
+    0.146,
+    0.198
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "side",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.241,
+    0.259,
+    0.246,
+    0.254
+   ],
+   "rear_min_after": [
+    0.16,
+    0.194
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "side",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.255,
+    0.276,
+    0.228,
+    0.241
+   ],
+   "rear_min_after": [
+    0.163,
+    0.151
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "side",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.247,
+    0.264,
+    0.241,
+    0.248
+   ],
+   "rear_min_after": [
+    0.179,
+    0.164
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "walk_turn",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.25,
+    0.25,
+    0.256,
+    0.243
+   ],
+   "rear_min_after": [
+    0.156,
+    0.149
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "walk_turn",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.248,
+    0.248,
+    0.257,
+    0.247
+   ],
+   "rear_min_after": [
+    0.159,
+    0.154
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "walk_turn",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.25,
+    0.255,
+    0.253,
+    0.243
+   ],
+   "rear_min_after": [
+    0.154,
+    0.146
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "walk_turn",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.252,
+    0.257,
+    0.251,
+    0.24
+   ],
+   "rear_min_after": [
+    0.155,
+    0.11
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "walk_turn",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.256,
+    0.26,
+    0.248,
+    0.236
+   ],
+   "rear_min_after": [
+    0.157,
+    0.143
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "turn_side",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.245,
+    0.269,
+    0.233,
+    0.252
+   ],
+   "rear_min_after": [
+    0.176,
+    0.183
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "turn_side",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.242,
+    0.273,
+    0.239,
+    0.246
+   ],
+   "rear_min_after": [
+    0.169,
+    0.164
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "turn_side",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.248,
+    0.268,
+    0.227,
+    0.257
+   ],
+   "rear_min_after": [
+    0.164,
+    0.133
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "turn_side",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.243,
+    0.266,
+    0.241,
+    0.25
+   ],
+   "rear_min_after": [
+    0.173,
+    0.138
+   ]
+  },
+  {
+   "height": 0.28,
+   "cmd": "turn_side",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.241,
+    0.273,
+    0.234,
+    0.252
+   ],
+   "rear_min_after": [
+    0.177,
+    0.14
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "stand",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.286,
+    0.275,
+    0.219,
+    0.219
+   ],
+   "rear_min_after": [
+    0.218,
+    0.218
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "stand",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.287,
+    0.286,
+    0.213,
+    0.214
+   ],
+   "rear_min_after": [
+    0.21,
+    0.188
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "stand",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.281,
+    0.283,
+    0.218,
+    0.218
+   ],
+   "rear_min_after": [
+    0.209,
+    0.182
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "stand",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.281,
+    0.284,
+    0.218,
+    0.217
+   ],
+   "rear_min_after": [
+    0.194,
+    0.145
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "stand",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.282,
+    0.28,
+    0.217,
+    0.221
+   ],
+   "rear_min_after": [
+    0.204,
+    0.184
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "side",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.257,
+    0.275,
+    0.223,
+    0.245
+   ],
+   "rear_min_after": [
+    0.186,
+    0.214
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "side",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.26,
+    0.277,
+    0.225,
+    0.238
+   ],
+   "rear_min_after": [
+    0.18,
+    0.199
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "side",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.253,
+    0.282,
+    0.229,
+    0.236
+   ],
+   "rear_min_after": [
+    0.16,
+    0.193
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "side",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.254,
+    0.282,
+    0.226,
+    0.238
+   ],
+   "rear_min_after": [
+    0.167,
+    0.185
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "side",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.256,
+    0.282,
+    0.226,
+    0.236
+   ],
+   "rear_min_after": [
+    0.174,
+    0.18
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "walk_turn",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.265,
+    0.262,
+    0.237,
+    0.235
+   ],
+   "rear_min_after": [
+    0.166,
+    0.162
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "walk_turn",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.273,
+    0.261,
+    0.239,
+    0.227
+   ],
+   "rear_min_after": [
+    0.168,
+    0.157
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "walk_turn",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.27,
+    0.268,
+    0.233,
+    0.229
+   ],
+   "rear_min_after": [
+    0.161,
+    0.151
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "walk_turn",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.266,
+    0.26,
+    0.24,
+    0.234
+   ],
+   "rear_min_after": [
+    0.163,
+    0.141
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "walk_turn",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.264,
+    0.269,
+    0.237,
+    0.23
+   ],
+   "rear_min_after": [
+    0.167,
+    0.156
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "turn_side",
+   "push": "none",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.251,
+    0.282,
+    0.231,
+    0.236
+   ],
+   "rear_min_after": [
+    0.162,
+    0.167
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "turn_side",
+   "push": "0.3",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.266,
+    0.287,
+    0.226,
+    0.221
+   ],
+   "rear_min_after": [
+    0.16,
+    0.149
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "turn_side",
+   "push": "0.5",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.264,
+    0.284,
+    0.231,
+    0.222
+   ],
+   "rear_min_after": [
+    0.157,
+    0.142
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "turn_side",
+   "push": "0.8",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.264,
+    0.28,
+    0.233,
+    0.223
+   ],
+   "rear_min_after": [
+    0.165,
+    0.144
+   ]
+  },
+  {
+   "height": 0.2,
+   "cmd": "turn_side",
+   "push": "lean",
+   "n": 48,
+   "fell_before_push": 0.0,
+   "fell_after_push": 0.0,
+   "load_pre": [
+    0.263,
+    0.29,
+    0.223,
+    0.225
+   ],
+   "rear_min_after": [
+    0.16,
+    0.132
+   ]
+  }
+ ]
+}
