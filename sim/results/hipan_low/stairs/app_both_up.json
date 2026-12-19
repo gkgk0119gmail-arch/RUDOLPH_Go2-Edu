@@ -1,0 +1,106 @@
+{
+ "ckpt": "logs/rsl_rl/hipan_low/2026-12-19_01-42-09_teacher_v8d/model_21190.pt",
+ "student": "weights/go2_hipan_low_student_v8dp.pt",
+ "contact": "rl_weak",
+ "delay_ms": 20,
+ "vx": 0.5,
+ "clean_map": false,
+ "approach": true,
+ "near_map": "both",
+ "near_stats": {
+  "stairs_up_0.14_0.30": [
+   0.804,
+   0.064
+  ],
+  "stairs_up_0.16_0.30": [
+   0.799,
+   0.07
+  ],
+  "stairs_up_0.18_0.30": [
+   0.798,
+   0.078
+  ],
+  "ramp_up_25": [
+   0.821,
+   0.026
+  ]
+ },
+ "seconds": 30.0,
+ "fast_s": 14.0,
+ "rows": [
+  {
+   "case": "stairs_up_0.14_0.30",
+   "height_cmd": 0.34,
+   "n": 96,
+   "success": 0.938,
+   "success_fast": 0.698,
+   "fell": 0.0,
+   "progress_m": 4.47,
+   "stumbles": 4.68,
+   "leg_hits": 1.59,
+   "t_goal_s": 13.89,
+   "height_err": 0.0241
+  },
+  {
+   "case": "stairs_up_0.16_0.30",
+   "height_cmd": 0.34,
+   "n": 96,
+   "success": 0.729,
+   "success_fast": 0.458,
+   "fell": 0.052,
+   "progress_m": 4.31,
+   "stumbles": 5.62,
+   "leg_hits": 3.57,
+   "t_goal_s": 15.75,
+   "height_err": 0.0294
+  },
+  {
+   "case": "stairs_up_0.18_0.30",
+   "height_cmd": 0.34,
+   "n": 96,
+   "success": 0.698,
+   "success_fast": 0.385,
+   "fell": 0.146,
+   "progress_m": 4.14,
+   "stumbles": 9.03,
+   "leg_hits": 8.29,
+   "t_goal_s": 14.85,
+   "height_err": 0.0303
+  },
+  {
+   "case": "ramp_up_25",
+   "height_cmd": 0.34,
+   "n": 96,
+   "success": 0.948,
+   "success_fast": 0.812,
+   "fell": 0.01,
+   "progress_m": 4.46,
+   "stumbles": 0.0,
+   "leg_hits": 0.01,
+   "t_goal_s": 12.18,
+   "height_err": 0.0177
+  }
+ ],
+ "summary": {
+  "stairs_up_0.14_0.30": [
+   0.938,
+   0.0,
+   0.698
+  ],
+  "stairs_up_0.16_0.30": [
+   0.729,
+   0.052,
+   0.458
+  ],
+  "stairs_up_0.18_0.30": [
+   0.698,
+   0.146,
+   0.385
+  ],
+  "ramp_up_25": [
+   0.948,
+   0.01,
+   0.812
+  ]
+ }
+}

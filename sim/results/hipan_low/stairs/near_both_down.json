@@ -1,0 +1,127 @@
+{
+ "ckpt": "logs/rsl_rl/hipan_low/2026-12-19_01-42-09_teacher_v8d/model_21190.pt",
+ "student": "weights/go2_hipan_low_student_v8dp.pt",
+ "contact": "rl_weak",
+ "delay_ms": 20,
+ "vx": 0.8,
+ "clean_map": false,
+ "near_map": "both",
+ "near_stats": {
+  "stairs_down_0.10_0.30": [
+   0.673,
+   0.227
+  ],
+  "stairs_down_0.14_0.30": [
+   0.608,
+   0.267
+  ],
+  "stairs_down_0.16_0.30": [
+   0.538,
+   0.325
+  ],
+  "stairs_down_0.18_0.30": [
+   0.497,
+   0.394
+  ],
+  "ramp_down_25": [
+   0.537,
+   0.107
+  ]
+ },
+ "seconds": 30.0,
+ "fast_s": 14.0,
+ "rows": [
+  {
+   "case": "stairs_down_0.10_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.938,
+   "success_fast": 0.891,
+   "fell": 0.062,
+   "progress_m": 3.56,
+   "stumbles": 3.55,
+   "leg_hits": 5.3,
+   "t_goal_s": 9.09,
+   "height_err": 0.0245
+  },
+  {
+   "case": "stairs_down_0.14_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.891,
+   "success_fast": 0.422,
+   "fell": 0.109,
+   "progress_m": 3.47,
+   "stumbles": 5.77,
+   "leg_hits": 7.42,
+   "t_goal_s": 13.29,
+   "height_err": 0.0324
+  },
+  {
+   "case": "stairs_down_0.16_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.625,
+   "success_fast": 0.281,
+   "fell": 0.375,
+   "progress_m": 2.96,
+   "stumbles": 5.3,
+   "leg_hits": 7.5,
+   "t_goal_s": 14.03,
+   "height_err": 0.037
+  },
+  {
+   "case": "stairs_down_0.18_0.30",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.531,
+   "success_fast": 0.375,
+   "fell": 0.469,
+   "progress_m": 2.9,
+   "stumbles": 4.61,
+   "leg_hits": 8.03,
+   "t_goal_s": 11.25,
+   "height_err": 0.0415
+  },
+  {
+   "case": "ramp_down_25",
+   "height_cmd": 0.34,
+   "n": 64,
+   "success": 0.984,
+   "success_fast": 0.969,
+   "fell": 0.016,
+   "progress_m": 3.69,
+   "stumbles": 0.0,
+   "leg_hits": 0.38,
+   "t_goal_s": 8.35,
+   "height_err": 0.0253
+  }
+ ],
+ "summary": {
+  "stairs_down_0.10_0.30": [
+   0.938,
+   0.062,
+   0.891
+  ],
+  "stairs_down_0.14_0.30": [
+   0.891,
+   0.109,
+   0.422
+  ],
+  "stairs_down_0.16_0.30": [
+   0.625,
+   0.375,
+   0.281
+  ],
+  "stairs_down_0.18_0.30": [
+   0.531,
+   0.469,
+   0.375
+  ],
+  "ramp_down_25": [
+   0.984,
+   0.016,
+   0.969
+  ]
+ }
+}

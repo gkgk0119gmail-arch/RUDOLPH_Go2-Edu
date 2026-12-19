@@ -7,7 +7,7 @@ and in `sim/results/hipan_low/stairs/`. Student tests: fixed 20 ms control delay
 |---|---|---|
 | `v8dc` | blind, same C++ interface as v7c; `deploy/weights/hipan_low_student_v8dc.bin` | candidate for the robot: ramps, descents, steps up to 0.10 m |
 | `v8c` | blind, distilled before the delay fix; bins exported | better speed / turn tracking than v8dc, weaker on stairs and ramps |
-| `v8dp` | also reads a local height map; `sim/weights/go2_hipan_low_student_v8dp.pt` | climbing stairs; needs a new node input, not exported |
+| `v8dp` | also reads a local height map; `sim/weights/go2_hipan_low_student_v8dp.pt` | climbing stairs; exported (`hipan_low_student_v8dp.bin`, C++ = torch to 1e-6), reads `/hipan/local_map` |
 
 Teacher chain: v7 -> V8 (stairs + ramps) -> V8b (velocity x2, wider height kernel on courses) -> V8d (0-40 ms control delay).
 * V8b was meant to speed up descents and did not; it did remove most descent falls.
@@ -24,6 +24,25 @@ Teacher chain: v7 -> V8 (stairs + ramps) -> V8b (velocity x2, wider height kerne
 10 Hz. Trained with errors: xy +-4 cm, yaw +-3 deg, height bias +-3 cm, cell noise +-2 cm, 5 cm quantisation (half the robots),
 8 % unknown cells, range 0.5-1.05 m ahead, 40-160 ms late, 5 % of the robots without a map.
 Other inputs: the 62-entry proprioceptive history, unchanged.
+
+## Feeding v8dp from the robot's sensors (2026-12-19, simulation only)
+`deploy/local_height.py` = rolling 5 cm column grid in the odometry frame, XT16 + D435i points; `local_height_node.py` publishes
+`/hipan/local_map` (10 Hz, ~20 ms per frame on the desktop, NX not measured). The exploration voxel map or the LiDAR alone are not
+enough: on a kinematic stair walk (`sim/voxel3d/near_stairs.py`) they know 41-76 % of the cells, LiDAR + depth 88-100 %
+(with the occlusion fill), > 5 cm off in 6-23 % (training noise: 9 %).
+Physics test: `eval_stairs_hipan_low.py --near_map both --approach` (sensors ray-cast, deployed map code, assumed pose drift 1 %/m and
+0.6 cm / 0.3 deg jitter; robot's own legs not modelled), 0.34 m, rl_weak, 20 ms, 96 robots per case, finished / fell:
+
+| | up 0.14 | up 0.16 | up 0.18 | down 0.14 | down 0.16 | down 0.18 |
+|---|---|---|---|---|---|---|
+| sensor map | 94 / 0 | 73 / 5 | 70 / 15 | 100 / 0 | 99 / 1 | 72 / 28 |
+| training noise map | 79 / 14 | 72 / 12 | 56 / 34 | 95 / 2 | 72 / 4 | 45 / 6 |
+
+Without the 1.55 m approach (start at the landing, nothing seen yet; `near_*.json`, 64 robots) descents fall 11 / 38 / 47 % at
+0.14 / 0.16 / 0.18 m: `stair_cmd.py` therefore waits until 70 % of the cells 0.3-1.0 m ahead are known. Use it up to 0.16 m risers.
+
+Run (walker with the v8dp weights): `local_height_node.py`, `voxel_node.py --h_up 0.16 --max_slope 25 --live`, `run_hipan_nav.py --planner
+--stairs`. Without a fresh map (0.35 s) the C++ node walks on with an empty map and warns; stair_cmd stops.
 
 ## Limits
 * Test steps are open pyramids with ~10 steps: no side walls, rails, open risers or turns on a landing.

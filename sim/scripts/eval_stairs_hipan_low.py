@@ -45,6 +45,8 @@ ap.add_argument("--delay_ms", type=int, default=0)
 ap.add_argument("--clean_map", action="store_true", help="perceptive student: perfect height map (diagnosis)")
 ap.add_argument("--near_map", default="", choices=["", "lidar", "both"],
                 help="perceptive student: height grid from simulated XT16 (+ D435i) through deploy/local_height.py")
+ap.add_argument("--approach", action="store_true", help="3.1 m landing (walk 1.55 m to the first step) instead of 1.5 m; "
+                "goal 4.5 m: a map built by the robot's own sensors needs to see the stair first")
 ap.add_argument("--cases", default="", help="regex: only these cases")
 ap.add_argument("--goal", type=float, default=3.7)
 add_launcher_args(ap)
@@ -56,7 +58,10 @@ cfg, agent = resolve_task_config(args.task, "rsl_rl_cfg_entry_point")
 import isaaclab.terrains as terrain_gen  # noqa: E402
 
 CASES = {}
-st = dict(platform_width=1.5, border_width=0.5)
+PW = 3.1 if args.approach else 1.5
+if args.approach:
+    args.goal += 0.8
+st = dict(platform_width=PW, border_width=0.5)
 for r in (0.10, 0.12, 0.14, 0.16, 0.18, 0.20):
     for tread in ((0.30, 0.26) if r in (0.16, 0.18) else (0.30,)):
         CASES[f"stairs_down_{r:.2f}_{tread:.2f}"] = terrain_gen.MeshPyramidStairsTerrainCfg(
@@ -66,9 +71,9 @@ for r in (0.10, 0.12, 0.14, 0.16, 0.18, 0.20):
 for deg in (10, 15, 20, 25, 30):
     s = math.tan(math.radians(deg))
     CASES[f"ramp_down_{deg}"] = terrain_gen.HfPyramidSlopedTerrainCfg(proportion=1.0, slope_range=(s, s),
-                                                                      platform_width=1.5, border_width=0.25)
+                                                                      platform_width=PW, border_width=0.25)
     CASES[f"ramp_up_{deg}"] = terrain_gen.HfInvertedPyramidSlopedTerrainCfg(proportion=1.0, slope_range=(s, s),
-                                                                            platform_width=1.5, border_width=0.25)
+                                                                            platform_width=PW, border_width=0.25)
 if args.cases:
     import re
 
@@ -76,6 +81,8 @@ if args.cases:
 NAMES = list(CASES)
 tg = cfg.scene.terrain.terrain_generator
 tg.sub_terrains = CASES
+if args.approach:
+    tg.size = (tg.size[0] + 2.0, tg.size[1] + 2.0)
 tg.num_rows, tg.num_cols, tg.curriculum = 1, len(NAMES), True
 tg.difficulty_range = (0.0, 0.0)
 cfg.scene.terrain.max_init_terrain_level = 0
@@ -210,5 +217,5 @@ with launch_simulation(cfg, args):
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, contact=args.contact,
-                                                  delay_ms=args.delay_ms, vx=args.vx, clean_map=args.clean_map, near_map=args.near_map, near_stats=near, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
+                                                  delay_ms=args.delay_ms, vx=args.vx, clean_map=args.clean_map, approach=args.approach, near_map=args.near_map, near_stats=near, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
     env.close()
