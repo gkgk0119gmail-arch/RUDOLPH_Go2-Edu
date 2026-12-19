@@ -42,8 +42,10 @@ ap.add_argument("--local_map", action="store_true",
                 help="perceptive student: also sees a noisy, late local height grid (go2_lab/local_map.py)")
 ap.add_argument("--init", help="start from this student (DAgger with the student acting from the first step)")
 ap.add_argument("--uniform_levels", action="store_true", help="random terrain level at every reset instead of the curriculum")
+ap.add_argument("--mirror", action="store_true", help="half of every batch left-right mirrored (blind students only)")
 add_launcher_args(ap)
 args = ap.parse_args()
+assert not (args.mirror and args.local_map), "the local height map is not mirrored"
 sys.argv = sys.argv[:1]
 
 cfg, agent = resolve_task_config(args.task, "rsl_rl_cfg_entry_point")
@@ -71,6 +73,7 @@ with launch_simulation(cfg, args):
     import torch
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
 
+    from go2_lab import mirror
     from go2_lab.rl_compat import make_runner
 
     from go2_lab.hipan_low import motion_state
@@ -137,9 +140,15 @@ with launch_simulation(cfg, args):
                 fell += int(u.termination_manager.terminated.sum())
         la = lm = 0.0
         for t in torch.randperm(args.steps).tolist():
-            a, m = net(*X[t])
+            x, at, mt = X[t], A[t], M[t]
+            if args.mirror:
+                k = torch.rand(n, device=dev) < 0.5
+                x = (torch.where(k[:, None, None], mirror.mirror_obs(u, x[0]), x[0]),)
+                at = torch.where(k[:, None], mirror.mirror_action(u, at), at)
+                mt = torch.where(k[:, None], mirror.mirror_motion(mt), mt)
+            a, m = net(*x)
             w = W[t] / W[t].mean()
-            l1, l2 = ((a - A[t]).pow(2).mean(1) * w).mean(), ((m - M[t]).pow(2).mean(1) * w).mean()
+            l1, l2 = ((a - at).pow(2).mean(1) * w).mean(), ((m - mt).pow(2).mean(1) * w).mean()
             opt.zero_grad(); (l1 + l2).backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0); opt.step()
             la += l1.item() / args.steps; lm += l2.item() / args.steps

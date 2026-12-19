@@ -90,3 +90,24 @@ Same stop test with ~256 robots per cell, random stick, rolled over / held a foo
 - Causes: stop-and-go robots cover less ground, so the terrain curriculum sent them to lower steps (level 3.8 -> 3.1) and stops on
   0.16 m were rare; the doubled yaw weight took over from side walking.
 - `HipanLowV10EnvCfg`: from teacher v8d again, uniform terrain levels, foot-held penalty x3, linear velocity weight 0.4 -> 0.6.
+
+### v10 and v11 (2026-12-20)
+v11 = v10 + 800 iterations with yaw weight 0.4 -> 0.3 and linear velocity weight 0.6 -> 0.8. Simulation, students, 20 ms delay.
+
+| | v7c | v8dc | v10c | v11c |
+|---|---|---|---|---|
+| stop test, rolled over going up (2048 robots, 0.10-0.18 m) | 15.3 % | 3.0 % | 2.5 % | **0.9 %** |
+| stop test, rolled over going down | 70.1 % | 1.3 % | **0.3 %** | 0.5 % |
+| forward, measured / commanded | 93 % | 85 % | 90 % | **96 %** |
+| side | 82 % | **83 %** | 69 % | 75 % |
+| turn left / right | 91 / 92 % | 86 / 81 % | 86 / 85 % | 91 / 76 % |
+| falls walking forward on rough floor | 23 % | 14 % | **7 %** | 11 % |
+| climb 0.14 m steps | 0 % | 11 % | **54 %** | 42 % |
+| descend 0.16 m steps | 19 % | 57 % | 57 % | **93 %** |
+
+A foot is still held up in about a third of the stops going down, without rolling over. Side walking is below v8dc in both, and left
+and right turns keep drifting apart because nothing ties them together.
+
+v12 (`Go2-HiPAN-Low-V12`): v11 + left-right mirror loss in PPO and mirrored samples in the distillation (`sim/go2_lab/mirror.py`).
+`sim/scripts/check_mirror.py` on teacher v11: action error 0.16 with the mirror, 5.14 without it, and larger than 0.16 whenever any one
+of its 13 parts is left out.

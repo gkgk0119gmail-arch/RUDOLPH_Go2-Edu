@@ -1,5 +1,5 @@
 #!/bin/bash
-# V=9 | 10. v9: teacher v8d -> stop-and-go on stairs + stronger yaw tracking -> blind student v9c (same C++ interface as v7c / v8dc) -> evals
+# V=9 | 10 | 11 (FROM=v10 SFROM=v10c) | 12 (FROM=v11 SFROM=v11c DXTRA=--mirror). v9: teacher v8d -> stop-and-go on stairs + stronger yaw tracking -> blind student v9c (same C++ interface as v7c / v8dc) -> evals
 # Shared GPU: ENVS sized to fit beside another job; a guard stops THIS queue's python if the card gets nearly full.
 cd "$(dirname "$0")/.."; unset PYTHONPATH; export OMNI_KIT_ACCEPT_EULA=YES
 PY=${PY:-$HOME/miniconda3/envs/isaac/bin/python}; V=${V:-9}; R=results/hipan_low; E=$R/v$V; ST=$R/stairs; W=weights/go2_hipan_low_student; mkdir -p logs $E $ST $R/stop
@@ -20,7 +20,7 @@ guarded() { # log, args; returns 75 if the guard stopped it
 run() { local out=$1 log=$2 k; shift 2; [ -s "$out" ] && return 0
   for k in 1 2 3 4 5 6; do echo "$(date +%T) $out"; guarded $log "$@"; [ $? = 75 ] || break; done
   [ -s "$out" ] || echo "FAILED $log"; }
-T0=$(ls -v logs/rsl_rl/hipan_low/*_teacher_v8d/model_*.pt | tail -1)
+T0=$(ls -v logs/rsl_rl/hipan_low/*_teacher_${FROM:-v8d}/model_*.pt | tail -1)   # FROM / SFROM: teacher / student to start from
 it_of() { basename "$1" .pt | tr -dc 0-9; }
 END=$(( $(it_of $T0) + ${ITERS:-1500} - 1 ))
 last() { ls -t logs/rsl_rl/hipan_low/*_teacher_v$V/model_*.pt 2>/dev/null | head -1; }
@@ -36,8 +36,8 @@ run $R/stop/v${V}_teacher.json stop_v${V}_teacher scripts/eval_stop_stairs_hipan
 n=v${V}c
 for k in 1 2 3 4 5 6; do   # a distillation stopped by the guard goes on from its last save
   [ -s ${W}_$n.pt ] && break
-  I=$(ls -t ${W}_${n}_it*.pt 2>/dev/null | head -1); I=${I:-${W}_v8dc.pt}; echo "$(date +%T) distill $n from $I"
-  guarded distill_$n scripts/distill_hipan_low.py --task Go2-HiPAN-Low-V$V --teacher $T --contact_noise --uniform_levels --init $I --envs ${DENVS:-$ENVS} --iters ${DITERS:-1500} --save_every 100 --out ${W}_$n.pt
+  I=$(ls -t ${W}_${n}_it*.pt 2>/dev/null | head -1); I=${I:-${W}_${SFROM:-v8dc}.pt}; echo "$(date +%T) distill $n from $I"
+  guarded distill_$n scripts/distill_hipan_low.py --task Go2-HiPAN-Low-V$V --teacher $T --contact_noise --uniform_levels ${DXTRA:-} --init $I --envs ${DENVS:-$ENVS} --iters ${DITERS:-1500} --save_every 100 --out ${W}_$n.pt
   [ $? = 75 ] || break
 done
 [ -s ${W}_$n.pt ] || { echo "no student"; exit 1; }

@@ -850,6 +850,17 @@ class HipanLowV10EnvCfg(HipanLowV9EnvCfg):
 
 
 @configclass
+class HipanLowV11EnvCfg(HipanLowV10EnvCfg):
+    """Short fine-tune from teacher_v10: give side walking back. v10c walks sideways at 69 % of the command (v8dc 83 %,
+    before the yaw weight was doubled). Yaw weight 0.4 -> 0.3, linear velocity 0.6 -> 0.8; nothing else changes."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards.track_yaw.weight = 0.3
+        self.rewards.track_vel.weight = 0.8
+
+
+@configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):
         super().__post_init__()
@@ -878,6 +889,19 @@ class HipanLowPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         value_loss_coef=1.0, use_clipped_value_loss=True, clip_param=0.2, entropy_coef=0.01, num_learning_epochs=5,
         num_mini_batches=4, learning_rate=1.0e-3, schedule="adaptive", gamma=0.99, lam=0.95, desired_kl=0.01,
         max_grad_norm=1.0)
+
+
+@configclass
+class HipanLowSymPPORunnerCfg(HipanLowPPORunnerCfg):
+    """+ left-right mirror loss (go2_lab/mirror.py); a loss rather than mirrored samples because the teachers it
+    fine-tunes are not symmetric yet."""
+
+    def __post_init__(self):
+        from isaaclab_rl.rsl_rl import RslRlSymmetryCfg
+
+        from .mirror import augment
+
+        self.algorithm.symmetry_cfg = RslRlSymmetryCfg(use_mirror_loss=True, mirror_loss_coeff=1.0, data_augmentation_func=augment)
 
 
 class HipanEnv:
