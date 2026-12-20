@@ -1,5 +1,6 @@
 #!/bin/bash
 # V=9 | 10 | 11 (FROM=v10 SFROM=v10c) | 12 (FROM=v11 SFROM=v11c DXTRA=--mirror). v9: teacher v8d -> stop-and-go on stairs + stronger yaw tracking -> blind student v9c (same C++ interface as v7c / v8dc) -> evals
+# V=13 KIND=p FROM=v12 SFROM=v8dp DXTRA="--local_map --stop_weight 3" DITERS=2500: map student of teacher v13
 # Shared GPU: ENVS sized to fit beside another job; a guard stops THIS queue's python if the card gets nearly full.
 cd "$(dirname "$0")/.."; unset PYTHONPATH; export OMNI_KIT_ACCEPT_EULA=YES
 PY=${PY:-$HOME/miniconda3/envs/isaac/bin/python}; V=${V:-9}; R=results/hipan_low; E=$R/v$V; ST=$R/stairs; W=weights/go2_hipan_low_student; mkdir -p logs $E $ST $R/stop
@@ -33,7 +34,7 @@ done
 T=$(last); [ -n "$T" ] && [ $(it_of $T) -ge $((END-1)) ] || { echo "FAILED train v$V: stopped at $T"; exit 1; }; echo "teacher v$V: $T"
 find "$(dirname $T)" -name 'model_*.pt' ! -name "$(basename $T)" -delete   # disk: keep the last checkpoint only
 run $R/stop/v${V}_teacher.json stop_v${V}_teacher scripts/eval_stop_stairs_hipan_low.py --ckpt $T --delay_ms 20 --out $R/stop/v${V}_teacher.json
-n=v${V}c
+n=v${V}${KIND:-c}   # KIND=p with DXTRA="--local_map ..": height-map student instead of the blind one
 for k in 1 2 3 4 5 6; do   # a distillation stopped by the guard goes on from its last save
   [ -s ${W}_$n.pt ] && break
   I=$(ls -t ${W}_${n}_it*.pt 2>/dev/null | head -1); I=${I:-${W}_${SFROM:-v8dc}.pt}; echo "$(date +%T) distill $n from $I"

@@ -9,6 +9,7 @@ and in `sim/results/hipan_low/stairs/`. Student tests: fixed 20 ms control delay
 | `v11c` | blind, same C++ interface; `deploy/weights/hipan_low_student_v11c.bin` | replaced by v13c |
 | `v8dc` | blind, same C++ interface; `deploy/weights/hipan_low_student_v8dc.bin` | walked on the robot 2026-12-19; fell when stopped on a ~16 cm step |
 | `v8c` | blind, distilled before the delay fix; bins exported | better speed / turn tracking than v8dc, weaker on stairs and ramps |
+| `v13p` | also reads a local height map; `deploy/weights/hipan_low_student_v13p.bin` (C++ = torch to 1e-6), reads `/hipan/local_map` | climbing stairs; replaces v8dp; not yet on the robot |
 | `v8dp` | also reads a local height map; `sim/weights/go2_hipan_low_student_v8dp.pt` | climbing stairs; exported (`hipan_low_student_v8dp.bin`, C++ = torch to 1e-6), reads `/hipan/local_map` |
 
 Teacher chain: v7 -> V8 (stairs + ramps) -> V8b (velocity x2, wider height kernel on courses) -> V8d (0-40 ms control delay).
@@ -160,3 +161,21 @@ itself much (side 82 -> 81 %, turns 77 / 83 -> 81 / 89 %).
 
 It cannot climb building stairs (0.16 m: 27 %). Order on the robot: flat, ramp up to 20 deg, one step of 0.10 m or less. The
 remote keeps v7c until v13c has walked on the flat.
+
+### v13p: the stair walker with a height map (2026-12-20)
+Student of teacher v13 with the height-map input, started from v8dp (`KIND=p` in `sim/scripts/queue_hipan_low_v9.sh`; no mirroring, the
+map input has no mirrored version). Teacher v13 climbs 0.16 / 0.18 m steps 100 / 99 % (v8d: 91 / 84 %).
+Sensor-made map (simulated XT16 + D435i through the deployed map code), 1.55 m approach, 0.34 m, up 0.5 / down 0.8 m/s, 20 ms,
+96 robots per case, finished / fell:
+
+| | up 0.14 | up 0.16 | up 0.18 | down 0.14 | down 0.16 | down 0.18 | ramp up / down 25 deg |
+|---|---|---|---|---|---|---|---|
+| v8dp | 94 / 0 | 73 / 5 | 70 / 15 | 100 / 0 | 99 / 1 | 72 / 28 | 95 / 1, 99 / 0 |
+| **v13p** | 100 / 0 | **98 / 1** | **94 / 2** | 99 / 1 | 100 / 0 | 84 / 16 | 100 / 0, 100 / 0 |
+
+With the training noise map: up 0.18 m 56 -> 80 %, down 0.18 m 45 -> 98 %. Stop test (512 robots per direction), rolled over up / down:
+v8dp 1.6 / 1.2 %, v13p 0.8 / 0.8 %. Flat floor: forward 89 %, side 75 % (v8dp 78 %), turns 82 / 87 %, no falls; rough floor forward
+7 % falls (v8dp 14 %). Push and reversal: 0 falls.
+
+Descending 0.18 m steps still falls in 16 %, so the limit stays at 0.16 m risers. The near map has not been seen on the real robot
+and the robot's own legs are not in the simulated depth image.
