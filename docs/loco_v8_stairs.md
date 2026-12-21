@@ -222,3 +222,26 @@ Teacher v14 (2026-12-21 17:44, 1500 iterations from v13; 2048 robots after the f
 training took 13 GB of the card): table above, mean heading error 3-4 deg (v13: 13-17 deg); at 0.18 m risers up / down
 85-88 / 94 %. Stop test (512 per direction, 20 ms), rolled over up / down 0.8 / 0.6 % (v13 0.2 / 0 %), a foot held up after
 the stop 1.4 / 17.8 % (v13 4.1 / 19.5 %). Students v14c / v14p distilling (queue `sim/logs/queue_v14_all.sh` on the 5090).
+
+### v14c: the blind student (2026-12-21 19:28)
+Distilled from teacher v14, started from v13c, `--mirror --stop_weight 3`, 2500 iterations, 3072 robots. Simulation, 20 ms,
+weak rear-left contact as in the queue evals; v13c from the same queue tests.
+
+| | v13c | v14c |
+|---|---|---|
+| walled flights, start +-15 deg: up finished / fell | 7 / 93 % | **56 / 44 %** |
+| walled flights, start +-15 deg: down finished / fell | 1 / 99 % | **98 / 2 %** |
+| turned > 20 deg off the flight, up / down | 41 / 99 % | **10 / 18 %** |
+| walled flights, straight start: up / down finished | 6 / 1 % | 56 / 98 % (heading error ~5 deg) |
+| open stairs climb 0.14 / 0.16 / 0.18 m | 50 / 27 / 4 % | **80 / 48 / 15 %** |
+| open stairs descend 0.16 / 0.18 m | 85 / 83 % | **98 / 97 %** |
+| ramp up 30 deg | **72 %** | 54 % |
+| forward / side, measured / commanded | **89 / 83 %** | 85 / 79 % |
+| turn left / right | **85 / 84 %** | 75 / 74 % |
+| stop test, rolled over up / down (512 per direction) | **0.8 / 0.4 %** | 4.5 / 1.4 % |
+| rough floor forward falls, push, reversal | 8 %, 0, 0 | 8 %, 0, 0 |
+
+Going down between walls is fixed and climbing more than doubled, but the turns are 10 points lower and stops going up
+roll over more. The turns come from the teacher: v14 at 0.12 m body height turns 51 / 56 % (v13 76 / 79 %), at 0.20-0.36 m
+about as before. Climbing blind is still the weak part (teacher 93 %, student 56 % between walls); the map student v14p is
+distilling. Not adopted for the robot yet; v15 (turn practice + yaw weights x1.5, from v14) is training.
