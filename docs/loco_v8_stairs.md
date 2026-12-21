@@ -179,3 +179,11 @@ v8dp 1.6 / 1.2 %, v13p 0.8 / 0.8 %. Flat floor: forward 89 %, side 75 % (v8dp 78
 
 Descending 0.18 m steps still falls in 16 %, so the limit stays at 0.16 m risers. The near map has not been seen on the real robot
 and the robot's own legs are not in the simulated depth image.
+
+### v13c on the robot, 2026-12-21
+Remote, 272 s of walking (`deploy/analyze_walk_log.py`): flat floor and ramps fine (user). Forward 86 % of the command, turns
+69 / 82 % (left / right). Then a building staircase, ~16.5 cm risers, narrow with walls: the walker did not go straight up or down
+but turned diagonally across the flight (stair sections show pitch -20 to -31 deg for 3-4 s), and on the way down a diagonal /
+side step met the wall; one foot on the ground, roll 24 -> 56 deg, motors cut, rolled over (no damage reported).
+To do in training: stairs between walls (flight barely wider than the robot), and a reward for keeping the heading along the flight.
+Until then: flat-floor exploration with v13c, no stairs.
