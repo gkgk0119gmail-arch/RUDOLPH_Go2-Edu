@@ -200,8 +200,22 @@ class VoxelPlanner:
             # 2: only where the robot has not been within pend_r: unseen-body floor along walls and under clutter stays
             # unseen from close by too, and as an endless frontier it sent the robot up and down the corridor (12-22
             # basement-map sim, 400 m walked at 0.78 coverage)
+            # 3: also unknown cells with a support seen (not a node yet: glossy floor with too few returns, a rim): the camera
+            # 'searched' them (its rays pass over seen support), and that band of searched-unknown cells cut the nodes off
+            # the frontier: the goal went back to the first room with the corridor ahead unwalked (run-3 bag A replay).
+            # 4: any unknown cell (also beyond edges: costs a look at every window bay, sim edge worlds 0.85 -> 0.74)
             vis = getattr(self, "visited", None)
-            open_ |= self.pend & ~vis if po == 2 and vis is not None and vis.shape == self.pend.shape else self.pend
+            if po >= 2 and vis is not None and vis.shape == self.pend.shape:
+                unk = b.known == UNK
+                more = {2: self.pend, 3: self.pend | (unk & self.sup), 4: unk}[min(po, 4)]
+                open_ |= more & ~vis
+            else:
+                open_ |= self.pend
+        if getattr(self, "near_done", True) and getattr(self, "visited", None) is not None and \
+                self.visited.shape == open_.shape:
+            # within pend_r of where the robot walked counts as explored: wall cells that flicker OCC <-> unknown (carved
+            # by grazing beams, never camera-searched because rays stop at walls) were a frontier again after every pass
+            open_ &= ~self.visited
         r = np.flatnonzero(np.isfinite(d))
         p = L.node_xyz(r)
         nf = b.fidx(p[:, 2])

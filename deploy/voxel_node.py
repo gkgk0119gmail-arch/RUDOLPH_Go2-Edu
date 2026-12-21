@@ -123,6 +123,7 @@ ap.add_argument("--look_r360", type=float, default=1.5, help="searched all round
 ap.add_argument("--pend_open", type=int, default=2, help="floor whose body volume is unseen stays a frontier: 2 = only where the robot has not been within 1.5 m, 1 = everywhere (endless frontier along walls), 0 = never (old)")
 ap.add_argument("--clear_bumps", type=int, default=1, help="(--live) forget bump walls once before saying exploration is complete")
 ap.add_argument("--dead_after", type=int, default=2, help="(--live) a goal given up this often at one place is never tried again (0 = always retried)")
+ap.add_argument("--near_done", type=int, default=1, help="everything within 1.5 m of the walked path counts as explored (0 = old: wall cells flickering to unknown drew the robot back)")
 ap.add_argument("--grid_m", type=float, default=160.0,
                 help="side of the planner's 2D map, centred on the start [m] (was 80: the 12-21 basement corridor is 58 m long, the robot turned back 40 m out where the map ended)")
 ap.add_argument("--home", type=int, default=1,
@@ -453,6 +454,7 @@ def work():
                 P.gain_r, P.min_gain, P.look_r360 = args.gain_r or None, args.min_gain, args.look_r360
                 P.pend_open = int(args.pend_open)
                 P.dead_after = args.dead_after
+                P.near_done = bool(args.near_done)
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
