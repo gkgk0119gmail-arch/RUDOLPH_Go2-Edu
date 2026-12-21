@@ -110,6 +110,18 @@ ap.add_argument("--arrive", type=float, default=0.8,
                      "the map never called reached)")
 ap.add_argument("--own_diag", type=int, default=1,
                 help="frontier nodes own diagonal open cells too (12-21: 0 = 'none worth going' with open space beside)")
+ap.add_argument("--mirror", type=int, default=1,
+                help="drop returns below the floor whose ray crosses floor already seen: glossy-floor reflections (12-21 "
+                     "basement: the corridor became a DROP, only the robot's own trail was walkable)")
+ap.add_argument("--mirror_r", type=float, default=3.0, help="below-floor returns crossing the floor farther than this: left out")
+ap.add_argument("--mirror_nb", type=int, default=1, help="floor search around the crossing [0.1 m voxels]")
+ap.add_argument("--drop_band", type=float, nargs=2, default=(-0.45, -0.20),
+                help="free space this far under the floor (no support there) marks a drop (old: -0.25 -0.10)")
+ap.add_argument("--gain_r", type=float, default=4.0, help="a goal's gain = open cells within this [m] (0 = unlimited, old)")
+ap.add_argument("--min_gain", type=int, default=3, help="goal clusters owning fewer open cells are done (0 = old)")
+ap.add_argument("--look_r360", type=float, default=1.5, help="searched all round within this [m] (0 = camera only, old)")
+ap.add_argument("--home", type=int, default=1,
+                help="exploration done (nothing left worth a trip, no given-up goal pending): walk back to the start")
 ap.add_argument("--z_mode", choices=("flat", "slam"), default="flat",
                 help="flat: one floor at the feet (z = 0), FAST-LIO z ignored; slam: FAST-LIO z + VerticalLock (floors)")
 ap.add_argument("--depth_hz", type=float, default=3.0, help="D435i depth into the map [Hz] (0 = LiDAR only)")
@@ -414,6 +426,12 @@ def work():
             pose = (float(b[0]), float(b[1]), float(zf), yaw)
             M.add_pose(*pose[:3])
             kf, kp = kf_now()
+            if args.mirror:
+                mir = M.mirror_mask(pts, org, zf, nb=args.mirror_nb, r_keep=args.mirror_r)
+                if mir.any():
+                    keep = ~mir
+                    pts, inten, ring, az = pts[keep], inten[keep], ring[keep], az[keep]
+                    S["n_mirror"] = S.get("n_mirror", 0) + int(mir.sum())
             if DET is None:
                 M.add_scan(pts, org, kf, kp)
             else:
@@ -424,6 +442,9 @@ def work():
                                                boundary_w=args.boundary_w, boundary_l=args.boundary_l,
                                                v_creep=args.creep_v if args.creep_v > 0 else None))
                 P.own_diag = bool(args.own_diag)
+                S["home"] = pose[:3]
+                P.drop_band = tuple(args.drop_band)
+                P.gain_r, P.min_gain, P.look_r360 = args.gain_r or None, args.min_gain, args.look_r360
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
@@ -458,6 +479,11 @@ def add_depth(st, xyz, t_rx):
         pts = xyz @ Rw.T + off
         org = Rw @ (CAM_IN_BASE - IMU_IN_BASE) + off
         kf, kp = kf_now()
+        if args.mirror:
+            zf = zb - args.imu_above_base - S.get("h_last", args.base_h)
+            mir = M.mirror_mask(pts, org, zf, nb=args.mirror_nb, r_keep=args.mirror_r)
+            pts = pts[~mir]
+            S["n_mirror"] = S.get("n_mirror", 0) + int(mir.sum())
         M.add_scan(pts, org, kf, kp)
     S["n_depth"] = S.get("n_depth", 0) + 1
 
@@ -717,14 +743,29 @@ def plan_step(reached):
         S["none_t"] = S["none_t"] or now
         if now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
-            say("nothing reachable left unsearched")
+            say("exploration complete: nothing reachable left unsearched")
         if args.live and now - S["none_t"] > args.forgive_s > 0 and P.failed:
             with lock:
                 k = P.forgive()
             S["none_t"], S["done"], S["event"] = None, False, True
             say("nothing reachable for %.0f s: trying the %d given-up goals again" % (args.forgive_s, k))
-        return
-    S["none_t"], S["done"] = None, False
+            return
+        home = S.get("home")
+        if not (args.home and S["done"] and home is not None and not P.failed and
+                math.hypot(pose[0] - home[0], pose[1] - home[1]) > 1.0):
+            S["homing"] = False
+            return
+        with lock:
+            goal, path = P.path_to(pose, home)
+        if goal is None or math.hypot(goal[0] - pose[0], goal[1] - pose[1]) < 0.8:
+            return
+        if not S.get("homing"):
+            S["homing"] = True
+            say("exploration complete: walking back to the start (%.1f m away)" % math.hypot(pose[0] - home[0],
+                                                                                          pose[1] - home[1]))
+        S["goal"], S["path"] = tuple(goal), np.asarray(path, float)
+    else:
+        S["none_t"], S["done"], S["homing"] = None, False, False
     yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
     pub_goal.publish(pose_msg(dframe(), goal[0], goal[1], goal[2], yaw))
     pm = PathMsg()
@@ -740,9 +781,9 @@ def plan_step(reached):
     pub_podom.publish(po)
     S["n_dec"] = S.get("n_dec", 0) + 1
     if S["n_dec"] % 5 == 1:
-        log.info("scans %d, depth %d, blocks %d, nodes %d, floors %s, panes %d, layer %.0f ms, goal %.0f ms" % (
-            S["n"], S.get("n_depth", 0), M.n, P.L.N, sorted(P.b.levels.z), len(DET.panes) if DET else 0, (t1 - t0) * 1e3,
-            (time.time() - t1) * 1e3))
+        log.info("scans %d, depth %d, blocks %d, nodes %d, floors %s, panes %d, mirror pts %d, layer %.0f ms, goal %.0f ms" % (
+            S["n"], S.get("n_depth", 0), M.n, P.L.N, sorted(P.b.levels.z), len(DET.panes) if DET else 0,
+            S.get("n_mirror", 0), (t1 - t0) * 1e3, (time.time() - t1) * 1e3))
 
 
 def carrot():

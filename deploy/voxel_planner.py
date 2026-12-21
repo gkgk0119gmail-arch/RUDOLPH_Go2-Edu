@@ -63,6 +63,11 @@ class VoxelPlanner:
         self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
         self.gave_up = []
         self.info = {}
+        self.drop_band = (-0.45, -0.20)
+        # gain = open cells within gain_r (geodesic) of a goal: unlimited, the frontier that floods first into the unknown
+        # around the building owned all of it and won every time (12-21 basement: 12 m back to the first room while the
+        # corridor ahead was open). Clusters owning fewer than min_gain open cells (clutter shadows) are not worth a trip
+        self.gain_r, self.min_gain, self.look_r360 = 4.0, 3, 1.5
 
     # -- map ------------------------------------------------------------------------------------------------------
     def update_map(self, vmap, pose):
@@ -111,7 +116,9 @@ class VoxelPlanner:
                 trav |= m & (L.nid[l] >= 0)
             wall = count(ch, z, 0.25, 0.60) > 0
             gl = count(cg, z, 0.25, 0.60) > 0
-            drop = ~s & (count(cf, z, -0.25, -0.10) > 0)
+            # a drop is free space well under the floor: grazing beams over a glossy floor that returns nothing far out
+            # carve the floor voxel itself (-0.15..-0.10), which made the 12-21 basement corridor a DROP
+            drop = ~s & (count(cf, z, self.drop_band[0], self.drop_band[1]) > 0)
             k = np.full((X, Y), UNK, np.int8)
             k[trav] = FREE
             k[((wall | gl) & ~trav) | drop] = OCC
@@ -127,16 +134,29 @@ class VoxelPlanner:
         return len(t) >= 12 and max(abs(q[2] - pose[2]) for q in t) < 0.08
 
     def look(self, pose, fov=CAM_FOV, rng=CAM_R):
-        """Camera footprint on the robot's floor: rays stop at walls and at floor nobody has seen, pass glass."""
+        """Camera footprint on the robot's floor: rays stop at walls and at floor nobody has seen, pass glass. Plus a
+        look_r360 disk all round (the LiDAR sees it, and the robot walked by: the 90 deg camera alone left everything
+        beside and behind the walked path open, so the robot turned back to look at where it had just been)."""
         b = self.b
         f = int(b.fidx(pose[2]))
         i0, j0 = b.cell(pose[0], pose[1])
         ang = pose[3] + np.linspace(-fov / 2, fov / 2, int(91 * fov / CAM_FOV))
         r = np.arange(0.5, rng / CELL, 0.5)
-        ii = np.clip(np.floor(pose[0] / CELL - b.g0[0] + np.cos(ang)[:, None] * r).astype(int), 0, b.n - 1)
-        jj = np.clip(np.floor(pose[1] / CELL - b.g0[1] + np.sin(ang)[:, None] * r).astype(int), 0, b.n - 1)
+        r360 = getattr(self, "look_r360", 0.0)
+        if r360 > 0:
+            a2 = pose[3] + np.linspace(-math.pi, math.pi, 180, endpoint=False)
+            ang = np.r_[ang, a2]
+            rr = np.full((len(ang), len(r)), np.inf)
+            rr[:len(ang) - len(a2)] = r[None]
+            rr[len(ang) - len(a2):] = np.where(r * CELL <= r360, r, np.inf)[None]
+        else:
+            rr = np.broadcast_to(r[None], (len(ang), len(r)))
+        fin = np.isfinite(rr)
+        r_ = np.where(fin, rr, 0.0)
+        ii = np.clip(np.floor(pose[0] / CELL - b.g0[0] + np.cos(ang)[:, None] * r_).astype(int), 0, b.n - 1)
+        jj = np.clip(np.floor(pose[1] / CELL - b.g0[1] + np.sin(ang)[:, None] * r_).astype(int), 0, b.n - 1)
         ok = self.sup[f][ii, jj] | self.glassm[f][ii, jj] | ((np.abs(ii - i0) <= 1) & (np.abs(jj - j0) <= 1))
-        vis = np.logical_and.accumulate(ok, axis=1)
+        vis = np.logical_and.accumulate(ok, axis=1) & fin
         seen = np.zeros((b.n, b.n), bool)
         seen[ii[vis], jj[vis]] = True
         seen[i0, j0] = True
@@ -204,10 +224,10 @@ class VoxelPlanner:
                     cols.append(idx[cf[k], ii[k], jj[k]])
         rows, cols = np.concatenate(rows), np.concatenate(cols)
         g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(idx.size, idx.size)).tocsr()
-        _, own = multi_source(g, idx[cf, ci, cj], directed=False)
+        dist, own = multi_source(g, idx[cf, ci, cj], directed=False)
         own = own.reshape(F, H, W)
         own[~ow] = -1
-        return dict(node=r[c], floor=cf, xyz=p[c], own=own, ws=ws, rc=(ni[c], nj[c]))
+        return dict(node=r[c], floor=cf, xyz=p[c], own=own, ws=ws, rc=(ni[c], nj[c]), dist=dist.reshape(F, H, W))
 
     def next_goal(self, pose, t, _again=False):
         """-> (goal xyz or None, path [M, 3]). Keeps excluding goals the robot reached without resolving them."""
@@ -223,14 +243,15 @@ class VoxelPlanner:
             self.info["why"] = "robot not on a walkable node (%d nodes)" % L.N
             return None, []
         d, pred = dijkstra(L.G, directed=True, indices=s, return_predecessors=True)
-        if np.isfinite(d).sum() < 5:
+        if np.isfinite(d).sum() < min(40, max(5, L.N // 20)):
             # the robot's node is cut off (clutter right around the legs, a crouch under a table edge): plan from the best
             # connected node within 0.7 m instead (NX 12-21 20:54 replay: 'no frontier among 1 reachable nodes')
             xyz = L.node_xyz(np.arange(L.N))
             dd = np.hypot(xyz[:, 0] - pose[0], xyz[:, 1] - pose[1])
-            near = np.flatnonzero((dd < 0.7) & (np.abs(xyz[:, 2] - pose[2]) < 0.5))
+            # (sim glass seed 5: 15 of 3413 nodes reachable from a pocket among chairs, 'nothing reachable' for 200 s)
+            near = np.flatnonzero((dd < 1.0) & (np.abs(xyz[:, 2] - pose[2]) < 0.5))
             best = np.isfinite(d).sum()
-            for s2 in near[np.argsort(dd[near])][:8]:
+            for s2 in near[np.argsort(dd[near])][:12]:
                 d2, p2 = dijkstra(L.G, directed=True, indices=int(s2), return_predecessors=True)
                 if np.isfinite(d2).sum() > max(best, 4):
                     s, d, pred, best = int(s2), d2, p2, np.isfinite(d2).sum()
@@ -241,7 +262,9 @@ class VoxelPlanner:
             return None, []
         n, own = len(c["node"]), c["own"]
         sel = own >= 0
-        G = np.bincount(own[sel], minlength=n).astype(float)
+        gr = getattr(self, "gain_r", None)
+        selg = sel & (c["dist"] <= gr / CELL) if gr else sel                # steps of 1 cell (diagonals too)
+        G = np.bincount(own[selg], minlength=n).astype(float)
         M = np.zeros(n)
         bl = b.beliefs()
         for w, m in bl:
@@ -270,6 +293,7 @@ class VoxelPlanner:
             q = np.where(stair & ~skip, dz ** 2 * (1 + 4 * self._goes_on(c["node"], up)), 0.0)
             E += w * p * (q / q.sum() if q.sum() > 0 else gsh)
         C = d[c["node"]]
+        Ec = E - self.a * rest * gsh                                    # clue part (belief, pooled)
         # clusters (same floor, within cluster_m)
         cl, mem = [], {}
         for i in np.argsort(C):
@@ -279,11 +303,17 @@ class VoxelPlanner:
                 if c["floor"][k["rep"]] == c["floor"][i] and \
                         np.linalg.norm(c["xyz"][k["rep"]] - c["xyz"][i]) <= self.cluster_m:
                     k["E"] += E[i]
+                    k["G"] += G[i]
+                    k["Ec"] += Ec[i]
                     mem[i] = k
                     break
             else:
-                cl.append(dict(rep=i, E=float(E[i])))
+                cl.append(dict(rep=i, E=float(E[i]), G=float(G[i]), Ec=float(Ec[i])))
                 mem[i] = cl[-1]
+        # exploration done where only clutter shadows are left: a cluster must own min_gain open cells or clue mass
+        mg = getattr(self, "min_gain", 0)
+        n_small = sum(1 for k in cl if k["G"] < mg and k["Ec"] <= 1e-6)
+        cl = [k for k in cl if k["G"] >= mg or k["Ec"] > 1e-6]
         # the goal the robot walks to stays where it is while its frontier is open (within hold_r): the nearest-in-time
         # node of its cluster moves with the robot, and a goal that moved > 1 m lost the 'keep' test (12-21 hallway: a
         # new goal every few seconds, back and forth between rooms)
@@ -304,12 +334,13 @@ class VoxelPlanner:
         if not cl:
             self.goal, self.path = None, []
             self.info["why"] = ("%d frontier nodes, %d skipped (given up %d, reached %d), none worth going: open cells "
-                                "owned %d, unfound %.2f, belief %.3f") % (
-                n, int(skip.sum()), len(self.failed), len(self.exclude), int(G.sum()), rest, float(M.sum()))
+                                "owned %d, %d clusters below %d cells, unfound %.2f, belief %.3f") % (
+                n, int(skip.sum()), len(self.failed), len(self.exclude), int(G.sum()), n_small, mg, rest, float(M.sum()))
             return None, []
         cross = np.array([b.floors[f] != here for f in c["floor"]]) * self.band_s
         cl = sorted(cl, key=lambda k: -k["E"] / (C[k["rep"]] + cross[k["rep"]] + self.t0))
-        if held is not None and held["E"] > 1e-9 and not any(k is held for k in cl[:self.max_clusters]):
+        if held is not None and held["E"] > 1e-9 and (held["G"] >= mg or held["Ec"] > 1e-6) and \
+                not any(k is held for k in cl[:self.max_clusters]):
             cl = cl[:self.max_clusters - 1] + [held]
         cl = cl[:self.max_clusters]
         reps = np.array([k["rep"] for k in cl])
@@ -348,6 +379,30 @@ class VoxelPlanner:
         self.goal = self.path[-1]
         self.info = dict(n_cand=n, E=w[seq], order=c["xyz"][reps[seq]], floor=here, cost=cost, time=float(d[g]))
         return self.goal, self.path
+
+    def path_to(self, pose, xyz):
+        """Path on the motion graph to the reachable node nearest to xyz (exploration done: back to the start).
+        -> (goal, path) or (None, [])"""
+        from scipy.sparse.csgraph import dijkstra
+
+        L = self.L
+        if L is None or L.N == 0:
+            return None, []
+        s = L.nearest_node(pose[0], pose[1], pose[2])
+        if s < 0:
+            s = L.nearest_node(pose[0], pose[1], pose[2], r=1.2, dz=0.5)
+        if s < 0:
+            return None, []
+        d, pred = dijkstra(L.G, directed=True, indices=s, return_predecessors=True)
+        r = np.flatnonzero(np.isfinite(d))
+        p = L.node_xyz(r)
+        e = np.hypot(p[:, 0] - xyz[0], p[:, 1] - xyz[1]) + 2.0 * np.abs(p[:, 2] - xyz[2])
+        g = int(r[int(e.argmin())])
+        path = [g]
+        while path[-1] != s and pred[path[-1]] >= 0:
+            path.append(int(pred[path[-1]]))
+        path = L.node_xyz(path[::-1])
+        return path[-1], path
 
     def arrived(self, pose, goal):
         """On stairs the next step shows only from close by: go right up to the goal there."""

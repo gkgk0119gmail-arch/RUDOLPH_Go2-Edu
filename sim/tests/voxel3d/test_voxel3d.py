@@ -325,3 +325,40 @@ def test_goal_is_held_while_the_robot_walks_to_it():
         pose = (float(q[0]), float(q[1]), 0.0, math.atan2(g1[1] - q[1], g1[0] - q[0]))
         g, path2 = P.next_goal(pose, float(k))
         assert math.hypot(g[0] - g1[0], g[1] - g1[1]) < P.hold_r
+
+
+def test_mirror_mask_floor_vs_hole():
+    """Glossy floor (NX 12-21 basement): a return below the floor whose ray crosses floor already hit is a reflection;
+    one over a hole within r_keep is a real drop; farther out it is left unknown."""
+    M = V.VoxelMap(min_scans=1)
+    s = np.array([0.0, 0.0, 0.45])
+    xs, ys = np.meshgrid(np.arange(0.4, 2.6, 0.05), np.arange(-0.5, 0.5, 0.05))
+    floor = np.c_[xs.ravel(), ys.ravel(), np.full(xs.size, -0.02)]
+    floor = floor[~((floor[:, 0] > 1.5) & (floor[:, 0] < 2.0) & (floor[:, 1] > 0.0))]      # a hole at x 1.5-2, y > 0
+    M.add_scan(floor, s)
+
+    def below(cx, cy, depth=0.6):
+        """a point `depth` under the floor whose ray crosses the floor at (cx, cy)"""
+        t = (s[2] + depth) / s[2]
+        return s + t * (np.array([cx, cy, 0.0]) - s)
+    pts = np.array([below(1.0, -0.2), below(2.2, -0.3), below(1.75, 0.25), below(5.0, 0.0), [1.0, 0.0, -0.05]])
+    m = M.mirror_mask(pts, s, 0.0)
+    assert m.tolist() == [True, True, False, True, False]   # mirror, mirror, hole kept, far left out, floor noise kept
+
+
+def test_room_explored_then_done_and_path_home():
+    """A room driven through and looked at all round has no goal worth a trip left ('exploration complete'), and the
+    path back to the start runs on the motion graph and ends near it."""
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(1.0, 9.2, 0.2))
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    P.look_r360 = 6.0                                            # the whole room seen (closed walls, 10 x 6 m)
+    for x in np.arange(1.0, 9.2, 0.5):
+        for yaw in (0.0, math.pi / 2, math.pi, -math.pi / 2):
+            pose = (float(x), 3.0, 0.0, yaw)
+            P.update_map(m, pose)
+            P.look(pose)
+    g, _ = P.next_goal((9.0, 3.0, 0.0, 0.0), 0.0)
+    assert g is None, (g, P.info)
+    g, path = P.path_to((9.0, 3.0, 0.0, math.pi), (1.0, 3.0, 0.0))
+    assert g is not None and math.hypot(g[0] - 1.0, g[1] - 3.0) < 0.5 and len(path) > 10

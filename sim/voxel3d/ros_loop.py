@@ -147,9 +147,35 @@ def depth_rays(n_c=56, n_r=40, hfov=87.0, vfov=58.0):
     return d @ np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]).T
 
 
+def glossy(o, pts, zf, sc_o, p, rng, max_r=20.0):
+    """Specular floor: floor hits at a grazing angle become the mirror image of what the reflected beam meets (below
+    the floor), or no return at all. -> (points, kept [N] of the input)"""
+    keep = np.ones(len(pts), bool)
+    if p <= 0 or len(pts) == 0:
+        return pts, keep
+    v = pts - o[None]
+    L = np.linalg.norm(v, axis=1)
+    el = np.degrees(np.arcsin(np.clip(-v[:, 2] / np.maximum(L, 1e-6), -1, 1)))
+    fl = (np.abs(pts[:, 2] - zf) < 0.04) & (el > 0) & (el < 15.0) & (rng.random(len(pts)) < p)
+    if not fl.any():
+        return pts, keep
+    i = np.flatnonzero(fl)
+    d = v[i] / L[i, None]
+    dm = d * np.array([1.0, 1.0, -1.0])
+    t_r, _, _ = lidar._first_hit(sc_o, pts[i] + dm * 1e-3, dm, max_r)
+    ok = np.isfinite(t_r) & (L[i] + t_r < max_r)
+    out = pts.copy()
+    out[i[ok]] = o[None] + d[ok] * (L[i[ok]] + t_r[ok])[:, None]
+    keep[i[~ok]] = False
+    return out[keep], keep
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", default="glass")
+    ap.add_argument("--glossy", type=float, default=0.0,
+                    help="glossy floor (NX 12-21 basement): this share of beams that meet the floor at < 15 deg reflect "
+                         "(the return lies below the floor, mirror image) or are lost; 0 = matte")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--chairs", type=int, default=8)
     ap.add_argument("--time", type=float, default=240.0)
@@ -181,7 +207,7 @@ def main():
     pub_dep = node.create_publisher(PointCloud2, "/rudolph/depth_body", 5)
     pub_dbg = node.create_publisher(Float32MultiArray, "/hipan/debug", 20)
     pub_path = node.create_publisher(PathMsg, "/pgo/path", 2)
-    ev = dict(near=0, n_carrot=0, goals=0, jumps=0, gave_up=0, bump=0, nothing=0, slam=0, status=[])
+    ev = dict(near=0, n_carrot=0, goals=0, jumps=0, gave_up=0, bump=0, nothing=0, home=0, slam=0, off=0, status=[])
 
     def on_goal(m):
         g = (m.pose.position.x, m.pose.position.y)
@@ -192,12 +218,16 @@ def main():
         dg = math.hypot(g[0] - rob.x, g[1] - rob.y)
         ev["near"] += dg < 0.4                    # carrots the nav would take as 'arrived' (< 0.25) or nearly
         ev["n_carrot"] += 1
+        if rob.goal is None or math.hypot(g[0] - rob.goal[0], g[1] - rob.goal[1]) > 0.05:
+            sup = w.support(g[0], g[1], rob.zf + 0.05, up=0.12)    # a carrot over a drop / hole (no floor there)
+            ev["off"] += sup is None or abs(sup - rob.zf) > 0.3
         rob.goal, rob.goal_t = g, time.time()
 
     def on_status(m):
         s = m.data
         ev["status"].append((round(time.time() - T0, 1), s[:120]))
-        for k, key in (("gave up", "gave_up"), ("bump", "bump"), ("nothing reachable", "nothing"), ("SLAM", "slam")):
+        for k, key in (("gave up", "gave_up"), ("bump", "bump"), ("nothing reachable", "nothing"),
+                       ("exploration complete: nothing", "nothing"), ("exploration complete: walking", "home"), ("SLAM", "slam")):
             if s.startswith(k):
                 ev[key] += 1
 
@@ -332,8 +362,13 @@ def main():
                 lo = rob.base() + rob.R() @ LIDAR_IN_BASE
                 s = lidar.scan(w, (lo[0], lo[1], rob.zf, rob.yaw), az_step=0.36, mode="strongest", max_r=20.0,
                                rng=rng, h_sensor=lo[2] - rob.zf)
-                p = (s["xyz"] - imu) @ rob.R()
-                pub_cloud.publish(cloud(np.c_[p, s["intensity"]], stamp))
+                xyz, inten = s["xyz"], s["intensity"]
+                if args.glossy > 0:
+                    _, sc_o, _, _ = lidar.scenes(w)
+                    xyz, k = glossy(lo, xyz, rob.zf, sc_o, args.glossy, rng)
+                    inten = inten[k]
+                p = (xyz - imu) @ rob.R()
+                pub_cloud.publish(cloud(np.c_[p, inten], stamp))
             if t >= nxt["dep"]:
                 nxt["dep"] = t + 1 / 3.0
                 o = rob.base() + rob.R() @ CAM_IN_BASE
@@ -342,6 +377,8 @@ def main():
                 th, _, _ = lidar._first_hit(sc_o, o, dr, 4.0)
                 ok = np.isfinite(th) & (th > 0.25)
                 pw = o + dr[ok] * th[ok, None]
+                if args.glossy > 0:
+                    pw, _ = glossy(o, pw, rob.zf, sc_o, args.glossy, rng, max_r=6.0)
                 pb = (pw - rob.base()) @ rob.R() - IMU_IN_BASE
                 pub_dep.publish(cloud(np.c_[pb, np.zeros(len(pb))], stamp))
                 # coverage: walkable cells within 4 m in the camera's view, in line of sight

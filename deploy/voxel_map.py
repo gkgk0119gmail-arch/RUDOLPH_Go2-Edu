@@ -227,6 +227,40 @@ class VoxelMap:
                 self._store(kf, kf_pose, "miss", mv, w)
         return hv
 
+    def mirror_mask(self, pts, sensor, z_floor, below=0.15, band=(-0.20, 0.05), nb=1, r_keep=3.0):
+        """Points below the floor that are reflections, not a drop -> bool [N]. A glossy floor (NX 12-21 basement
+        corridor) mirrors the beam: the return lies below the floor, and its ray carved the floor away and free space
+        under it, so the whole corridor became a DROP (OCC) and only the strip under the robot's own trail was walkable.
+        A ray that goes below the floor crosses the floor plane first; if floor was already hit there (any count, +-nb
+        voxels), the floor is real and the point is its mirror image. A real stairwell or hole has no floor at the
+        crossing and keeps its points, if the crossing is within r_keep: farther out nothing has hit the floor yet (low
+        beams graze a glossy floor) and a mirror looks the same as a drop. Those points are left out: the space stays
+        unknown (a frontier) until the robot is close enough to tell."""
+        pts = np.asarray(pts, float)
+        out = np.zeros(len(pts), bool)
+        sensor = np.asarray(sensor, float)
+        low = np.flatnonzero(pts[:, 2] < z_floor - below)
+        if len(low) == 0 or self.n == 0 or sensor[2] <= z_floor:
+            return out
+        p = pts[low]
+        t = (sensor[2] - z_floor) / np.maximum(sensor[2] - p[:, 2], 1e-6)
+        c = sensor[None, :2] + t[:, None] * (p[:, :2] - sensor[None, :2])
+        k0 = int(np.floor((z_floor + band[0]) / self.zres))
+        k1 = int(np.floor((z_floor + band[1]) / self.zres))
+        ci = np.floor(c / self.res).astype(np.int64)
+        offs = np.array([(dx, dy, dz) for dx in range(-nb, nb + 1) for dy in range(-nb, nb + 1)
+                         for dz in range(k0, k1 + 1)], np.int64)
+        v = np.c_[ci, np.zeros(len(ci), np.int64)][:, None, :] + offs[None]
+        v = v.reshape(-1, 3)
+        sl = self._slots_for(v, create=False)
+        h = np.zeros(len(v), bool)
+        ok = sl >= 0
+        loc = v[ok] & np.array([BS - 1, BS - 1, BZ - 1])
+        h[ok] = self.hits[sl[ok], loc[:, 0], loc[:, 1], loc[:, 2]] > 0
+        far = np.hypot(c[:, 0] - sensor[0], c[:, 1] - sensor[1]) > r_keep
+        out[low] = h.reshape(len(low), -1).any(1) | far
+        return out
+
     def _carve(self, pts, o):
         """Voxels the rays crossed (free space), stopping `surface` m short of the hit. One ray per 0.1 m target."""
         q = np.floor(pts / self.res).astype(np.int64)
