@@ -35,9 +35,10 @@ REPO = Path(__file__).resolve().parents[2]
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=2", "-o", "ControlMaster=auto",
             "-o", "ControlPath=" + os.path.expanduser("~/.ssh/cm-rudolph-%r@%h:%p"), "-o", "ControlPersist=120"]
-JOBS = [("sensors", "센서만"), ("slam", "SLAM"), ("low", "하위 보행"), ("nav", "항법"), ("search", "수색")]
+JOBS = [("sensors", "센서만"), ("slam", "SLAM"), ("low", "하위 보행"), ("nav", "항법"), ("search", "수색"),
+        ("voxel", "복셀 탐사")]
 LOW_INFO = {                                                             # walking models, newest first
-    "v13c": "12-20 시험용, 실로봇에서 아직 안 걸어봄. 평지부터. 시뮬: 계단에서 멈춰도 거의 안 넘어짐, 좌우 회전 고름, 전진은 v7c 보다 조금 느림",
+    "v13c": "12-21 실로봇 평지·경사로 탐사 잘 걸음 (지금 쓰는 것). 좁은 16.5 cm 계단은 비스듬히 올라 벽에 걸려 넘어짐 → 계단 금지",
     "v11c": "12-20 시험용, v13c 로 대체",
     "v8dc": "12-19 실로봇에서 16 cm 계단에 올렸다가 넘어짐. 회전이 약함. 계단 금지",
     "v8c": "12-18. v8dc 보다 속도·회전이 정확, 계단·경사로는 약함",
@@ -235,7 +236,7 @@ class Panel(QMainWindow):
         self.low_model = QComboBox()
         self.low_model.setEditable(True)
         self.low_model.addItems(LOW_ORDER)                  # replaced by the models found on the NX (status low_models)
-        self.low_model.setCurrentText("v7c")                # the one proven on the robot; newer ones must be chosen
+        self.low_model.setCurrentText("v13c")               # 12-21: flat floor + ramps fine on the robot
         self.low_model.setToolTip("\n".join("%s: %s" % kv for kv in LOW_INFO.items())
                                   + "\n목록 = NX 의 deploy/weights/hipan_low_student_<이름>.bin")
         self.low_src = QComboBox()
@@ -257,7 +258,7 @@ class Panel(QMainWindow):
         self.nav_plan = QCheckBox("경로 계획")
         self.nav_plan.setToolTip("켜면 SLAM 지도로 막힘/숙여 통과/통과를 나눠 경로를 짜고, 2 m 앞 경유점을 학습 항법에 줌 (--planner).\n"
                                  "끄면 목표로 곧장 (depth 4 m 만 보고 감). RViz: 경로 /hipan/path, 통과 지도 /hipan/clearance")
-        self.nav_plan.setChecked(True)
+        self.nav_plan.setChecked(False)                     # 12-21: the voxel explorer gives points on its own path
         self.nav_x, self.nav_y, self.nav_v = QDoubleSpinBox(), QDoubleSpinBox(), QDoubleSpinBox()
         for w, lo, hi, val, pre in [(self.nav_x, -10, 10, 2, "x "), (self.nav_y, -10, 10, 0, "y "),
                                     (self.nav_v, 0.1, 0.8, 0.3, "v ")]:
@@ -294,8 +295,22 @@ class Panel(QMainWindow):
                 "항법 정지(제자리 서기) → 3D 지도 + 2.5D 지형 + 수색 상태를 maps/<이름>* 로 저장 → 수색 정지")
         b.setStyleSheet("font-weight:bold")
 
+        h = row(6, "voxel", "복셀 탐사")
+        self.voxel_mode = QComboBox()
+        self.voxel_mode.addItem("LIVE (항법이 걸어감)", "live")
+        self.voxel_mode.addItem("SHADOW (rviz 만)", "shadow")
+        self.voxel_rec = QCheckBox("기록")
+        self.voxel_rec.setChecked(True)
+        self.voxel_rec.setToolTip("NX ~/voxel3d_test/bags/explore_<시각> (원본 라이다 빼고 약 35 MB/분). 정지하면 같이 마무리")
+        h.addWidget(self.voxel_mode)
+        h.addWidget(self.voxel_rec)
+        btn(h, "시작", self.voxel_start, "3D 복셀 지도로 갈 수 있는 곳만 골라 탐사 (평면 모드 + D435i 깊이).\n"
+            "2.5D 지형 노드는 끄고, 경로 위 1 m 앞 점을 /goal_pose 로 냅니다")
+        b = btn(h, "정지", lambda: self.cmd(["stop", "voxel"]), "탐사기와 기록을 끕니다. 로봇을 멈추려면 항법 정지 / L2+A")
+        b.setStyleSheet("font-weight:bold")
+
         h = QHBoxLayout()
-        g.addLayout(h, 6, 0, 1, 4)
+        g.addLayout(h, 7, 0, 1, 4)
         for text, fn in [("NX 터미널", self.open_term), ("RViz (노트북)", self.open_rviz),
                          ("브리지 끄기", lambda: self.cmd(["bridge", "stop"])),
                          ("명령어 다시 읽기", self.load_usage)]:
@@ -303,7 +318,7 @@ class Panel(QMainWindow):
             b.clicked.connect(fn)
             h.addWidget(b)
         h.addStretch(1)
-        g.setRowStretch(7, 1)
+        g.setRowStretch(8, 1)
         return box
 
     def build_chat(self):
@@ -477,6 +492,19 @@ class Panel(QMainWindow):
             return
         self.cmd(["start", "search", md])
 
+    def voxel_start(self):
+        md = self.voxel_mode.currentData()
+        if self.st.get("search") == "1":
+            QMessageBox.information(self, "복셀 탐사", "수색(2.5D)이 돌고 있습니다 — 둘 다 /goal_pose 를 내므로 수색을 먼저 정지하세요.")
+            return
+        if md == "live" and not self.ask(
+                "복셀 탐사 LIVE",
+                "탐사기가 /goal_pose 를 냅니다. 항법(수색 목표 ✓, 경로 계획 ✗)이 돌고 있으면 로봇이 걸어갑니다.\n"
+                "SLAM 을 다시 시작하지 마세요 (원점이 바뀌어 탐사 지도가 처음부터 다시 쌓입니다).\n"
+                "막혀서 15 초 동안 못 가거나 두 번 부딪히면 그 목표는 포기합니다. 비상 정지 L2+B."):
+            return
+        self.cmd(["start", "voxel", md] + ([] if self.voxel_rec.isChecked() else ["norec"]))
+
     def send_clue(self):
         text = self.chat_in.text().strip()
         if not text:
@@ -578,6 +606,9 @@ class Panel(QMainWindow):
                                                         "✓" if st.get("realsense") == "1" else "…")
                 if k == "search" and on:
                     extra = "LIVE" if st.get("search_live") == "1" else "SHADOW"
+                if k == "voxel" and on:
+                    extra = ("LIVE" if st.get("voxel_live") == "1" else "SHADOW") + \
+                        (" · 기록 중" if st.get("vbag") == "1" else " · 기록 안 함")
                 if on and not tm:
                     extra += " (제어판 밖에서 띄움)"
                 self.state_lb[k].setText(("실행 중 · " + extra if extra else "실행 중") if on else "꺼짐")

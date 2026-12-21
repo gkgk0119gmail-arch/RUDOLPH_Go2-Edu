@@ -23,6 +23,9 @@
 #     start nav [x y] [v] [plan|direct] [최대속도]   HiPAN 항법 LIVE (전진 최대 기본 0.5 m/s, 회전 0.8, 완화 0.6). x y 없으면 /goal_pose(수색·rviz)가 목표.
 #                            plan(기본) = 경로 계획(clearance_map: 막힘/숙여 통과/통과 지도 + Dijkstra, 2 m 앞 경유점)
 #     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감). 단서 해석기(rd_parser)가 없으면 먼저 띄움
+#     start voxel <live|shadow> [norec]   복셀 탐사기 (voxel3d: $VOXDIR/voxel_node.py, 평면 모드 + D435i 깊이). live = 경로를
+#                            따라 1 m 앞 점을 /goal_pose 로 5 Hz → 항법(수색 목표 ✓, 경로 계획 ✗)이 걸어감. 2.5D 지형 노드는 끈다.
+#                            기록(rd_vbag → ~/voxel3d_test/bags/explore_<시각>, 원본 라이다 빼고 ~35 MB/분)도 같이 켠다 (norec 이면 안 켬)
 #     switch <모델>          리모컨 L1+L2+R1+R2 전환이 쓸 보행 모델 (deploy/switch_model.txt, 다음 전환부터)
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
 #     savemap [이름]         SLAM 맵 저장 (map_accumulator, 없으면 pgo → maps/<이름>.pcd, 이름 없으면 시각)
@@ -40,7 +43,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"     # NX: ~/Desktop/3
 PANEL="$ROOT/tools/panel"
 LOGDIR="$ROOT/deploy/logs/panel"
 JOB_LOG="$LOGDIR/job.log"
-JOBS="sensors slam low nav search terrain"   # terrain: SLAM 과 같이 뜨고 같이 내려간다
+JOBS="sensors slam low nav search terrain voxel"   # terrain: SLAM 과 같이 뜨고 같이 내려간다 (복셀 탐사 중이면 안 뜸)
+VOXDIR="${VOXEL_DIR:-$HOME/voxel3d_test/deploy}"    # voxel3d 브랜치 코드 (라이브 폴더와 따로)
+VBAGS="$HOME/voxel3d_test/bags"
 mkdir -p "$LOGDIR"
 
 light () { taskset -cp 0-3 $$ >/dev/null 2>&1; renice -n 19 -p $$ >/dev/null 2>&1; }
@@ -78,6 +83,7 @@ pat_of () {
         nav)     echo 'run_hipan_nav.py' ;;
         search)  echo 'rudolph_search.py' ;;
         terrain) echo 'terrain_node.py' ;;
+        voxel)   echo 'voxel_node.py' ;;
     esac
 }
 
@@ -139,6 +145,8 @@ status)
     flag bridge    'zenoh-bridge-ros2dds'
     flag frontcam  'front_cam_pub.py'
     flag search_live 'rudolph_search.py --live'
+    flag voxel_live 'voxel_node.py --live'
+    flag vbag 'bag record -o explore_'
     flag parser    'rudolph_parser_8b'
     # 보행 노드 인자에서 모델·명령 출처
     w=""; src=""
@@ -179,7 +187,7 @@ start)
     # ★ light 를 부르지 않는다 (위 원칙). 이 셸이 nice 상태면 띄우지 않는다
     if [ "$(nice)" != 0 ]; then echo "✗ 명령 연결이 nice $(nice) 상태입니다 — 띄우지 않습니다. 제어판을 다시 여세요"; exit 1; fi
     job="${2:-}"; PROCS="$(procs)"
-    [ -n "$(pat_of "$job")" ] || { echo "✗ start sensors|slam|low|nav|search|terrain"; exit 1; }
+    [ -n "$(pat_of "$job")" ] || { echo "✗ start sensors|slam|low|nav|search|terrain|voxel"; exit 1; }
     if has "$(pat_of "$job")"; then echo "✗ $job 이(가) 이미 돌고 있습니다 — 먼저 정지하세요"; exit 1; fi
     case "$job" in
     sensors)
@@ -192,7 +200,8 @@ start)
         #   보정된 지도 /pgo/map, 저장 /pgo/save_map. 항법·수색은 FAST-LIO 원본(/Odometry, /cloud_registered)을 그대로 쓴다
         run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=true"
         # 공유 2.5D 지형 (deploy/terrain_node.py → /rudolph/terrain): 경로 계획·수색이 같이 쓴다. FAST-LIO 가 뜬 뒤
-        has terrain_node.py || run_in_tmux terrain "source env.sh; cd deploy; sleep 8; nice -n 5 python3 terrain_node.py" ;;
+        #   복셀 탐사가 돌고 있으면 띄우지 않는다 (2.5D 안 씀, NX CPU)
+        has terrain_node.py || has voxel_node.py || run_in_tmux terrain "source env.sh; cd deploy; sleep 8; nice -n 5 python3 terrain_node.py" ;;
     low)
         m="${3:-v6c}"; s="${4:-remote}"
         [[ "$m" =~ ^[A-Za-z0-9_]+$ ]] || { echo "✗ 모델 이름: $m"; exit 1; }
@@ -211,6 +220,8 @@ start)
         v="${5:-0.3}"; [[ "$v" =~ ^0?\.[0-9]+$|^1(\.0+)?$ ]] || { echo "✗ 속도 v (0~1): $v"; exit 1; }
         pl="--planner"
         case "${6:-plan}" in plan) ;; direct) pl="" ;; *) echo "✗ plan|direct: ${6:-}"; exit 1 ;; esac
+        # 복셀 탐사기는 자기 경로 위 1 m 앞 점을 준다: 2.5D 경로 계획을 겹치면 지형이 없어 '곧장' 으로 벽에 박는다 (12-21)
+        if [ -n "$pl" ] && has voxel_node.py; then pl=""; echo "⚠ 복셀 탐사 중이라 경로 계획을 끄고 시작합니다 (탐사기 경로를 그대로 따라감)"; fi
         # 속도 제한 (2026-11-29: 학생 정책이 v_des 0.3 에도 0.64-1.0 m/s 로 걸어 사람이 뒤로 당기다 두 번 넘어짐)
         vm="${7:-0.5}"; [[ "$vm" =~ ^0?\.[0-9]+$|^1(\.0+)?$ ]] || { echo "✗ 최대 속도 (0~1): $vm"; exit 1; }
         lim="--vx -0.3 $vm --vy 0.25 --wz 0.8 --smooth 0.6"
@@ -220,11 +231,27 @@ start)
         run_in_tmux terrain "source env.sh; cd deploy; nice -n 5 python3 terrain_node.py" ;;
     search)
         md="${3:-shadow}"; [[ "$md" =~ ^(shadow|live)$ ]] || { echo "✗ shadow|live: $md"; exit 1; }
+        has voxel_node.py && { echo "✗ 복셀 탐사가 돌고 있습니다 — 둘 다 /goal_pose 를 냅니다. 복셀 탐사를 먼저 정지하세요"; exit 1; }
         has fastlio_mapping || echo "⚠ SLAM(FAST-LIO)이 안 돌고 있습니다 — 수색은 지도가 생길 때까지 기다립니다"
         f=""; [ "$md" = live ] && f="--live"
         # 4번째 인자 noparser: 단서 없는 자율탐사 — 해석기(GPU ~5 GB)를 띄우지 않는다 (걷는 중 GPU 부하 미검증)
         [ "${4:-}" = noparser ] || parser_up
         run_in_tmux search "source env.sh; cd deploy; nice -n 5 python3 rudolph_search.py $f" ;;
+    voxel)
+        md="${3:-live}"; [[ "$md" =~ ^(shadow|live)$ ]] || { echo "✗ live|shadow: $md"; exit 1; }
+        [ -f "$VOXDIR/voxel_node.py" ] || { echo "✗ 복셀 탐사기 코드가 없습니다: $VOXDIR/voxel_node.py"; exit 1; }
+        has fastlio_mapping || { echo "✗ SLAM(FAST-LIO)이 먼저 돌아야 합니다"; exit 1; }
+        has rudolph_search.py && { echo "✗ 수색(2.5D)이 돌고 있습니다 — 둘 다 /goal_pose 를 냅니다. 수색을 먼저 정지하세요"; exit 1; }
+        has terrain_node.py && "$0" stop terrain | tail -1          # 2.5D 지형은 안 쓴다 (rviz 검정 격자, NX CPU)
+        f=""; [ "$md" = live ] && f="--live"
+        run_in_tmux voxel "source env.sh; export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2; cd '$VOXDIR'; python3 voxel_node.py $f"
+        if [ "${4:-}" != norec ]; then
+            mkdir -p "$VBAGS"
+            tmux kill-session -t rd_vbag 2>/dev/null
+            b="explore_$(date +%H%M%S)"
+            tmux new -d -s rd_vbag "source '$ROOT/env.sh'; cd '$VBAGS' && ros2 bag record -o $b /Odometry /pgo/path /tf /tf_static /rudolph/voxel_cloud /rudolph/voxel_path /rudolph/goal /rudolph/status /rudolph/path_odom /rudolph/depth_body /goal_pose /hipan/cmd /hipan/debug; exec bash -l"
+            echo "✓ 기록: $VBAGS/$b ($(df -h "$VBAGS" | awk 'NR==2{print $4}') 남음)"
+        fi ;;
     esac
     ;;
 stop)
@@ -233,8 +260,11 @@ stop)
     low)
         # ★ kill 금지: 노드가 스스로 서기 → 앉기 → 종료
         "$ROOT/deploy/stop_hipan_low.sh" ;;
-    sensors|slam|nav|search|terrain)
+    sensors|slam|nav|search|terrain|voxel)
         [ "$job" = slam ] && "$0" stop terrain >/dev/null 2>&1   # 지형은 SLAM 과 같이 내린다
+        if [ "$job" = voxel ] && tmux has-session -t rd_vbag 2>/dev/null; then   # 기록도 같이 (Ctrl+C = 파일 마무리)
+            tmux send-keys -t rd_vbag C-c; echo "✓ 기록 정지: $(ls -t "$VBAGS" 2>/dev/null | head -1)"
+        fi
         PROCS="$(procs)"
         if [ "$job" = sensors ] && has slam_mapping.sh; then
             echo "✗ 지금 센서는 SLAM 이 띄운 것입니다 — 'SLAM 정지' 로 같이 끄세요 (센서만 끄면 SLAM 이 라이다 없이 남습니다)"; exit 1
@@ -255,7 +285,7 @@ stop)
             sleep 0.5
         done
         echo "✗ $job 이(가) 15 초 안에 안 내려갔습니다 — 화면 탭을 보세요" ; exit 1 ;;
-    *) echo "✗ stop sensors|slam|low|nav|search|terrain"; exit 1 ;;
+    *) echo "✗ stop sensors|slam|low|nav|search|terrain|voxel"; exit 1 ;;
     esac
     ;;
 explore)
@@ -277,6 +307,7 @@ explore)
         cp "$st" "$ROOT/maps/${name}_search.npz" && echo "✓ 수색 상태 저장: maps/${name}_search.npz (이미 본 곳·확률·경로·목표)"
         "$0" stop search | tail -1
     fi
+    if has "$(pat_of voxel)"; then "$0" stop voxel | tail -2; fi
     ls "$ROOT/maps/$name"* 2>/dev/null | sed "s|$ROOT/||" | tee -a "$JOB_LOG"
     ;;
 savemap)

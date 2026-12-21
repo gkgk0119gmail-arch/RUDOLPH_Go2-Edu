@@ -57,6 +57,13 @@ ap.add_argument("--n_unclued", type=int, default=1)
 ap.add_argument("--ahead", type=float, default=1.0,   # 3 m cut corners into walls when the 2.5D nav planner failed (12-21)
                 help="(--live) /goal_pose = the point this far along the voxel path ahead of the robot, sent at 5 Hz; "
                      "run the nav WITHOUT its own planner (panel: 경로 계획 off)")
+# 12-21 hallway run: the map called the floor between chairs open, the robot walked at one goal for 190 s and came back
+# to it 7 times from the hallway. Walking that brings the robot no closer gives the goal (and goals behind it) up.
+ap.add_argument("--no_progress_s", type=float, default=15.0,
+                help="(--live, walking) not 0.3 m closer to the goal along its path for this long -> give it up [s]")
+ap.add_argument("--fail_bumps", type=int, default=2, help="(--live) bumps on the way to one goal -> give it up")
+ap.add_argument("--terrain_grid", action="store_true",
+                help="also publish the 2D /rudolph/terrain grid (only the old 2.5D nav planner uses it)")
 ap.add_argument("--min_scans", type=int, default=3)
 ap.add_argument("--i_spike", type=float, default=150.0, help="glass spike intensity: calibrate on the real XT16")
 ap.add_argument("--no_glass", action="store_true")
@@ -204,7 +211,7 @@ def reset_map():
         scans.clear()
         dbgs.clear()
         S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
-                 want=None)
+                 want=None, prog=None, fail=None)
     say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
 
 
@@ -214,6 +221,8 @@ def on_dbg(m):
     if len(d) <= 12 or int(d[0]) not in (2, 3):
         return
     dbgs.append((now, float(d[11]), float(d[12]), float(d[9]) if d[9] > 0.05 else args.base_h))
+    if int(d[0]) == 3:
+        S["t_walk"] = now
     if int(d[0]) == 3 and S["pose"] is not None:
         c = BUMP.update(now, float(d[1]), float(d[2]), float(d[6]), float(d[7]))
         if c is not None:
@@ -222,6 +231,11 @@ def on_dbg(m):
                 M.add_bump(x, y, z, yaw + c, kf=kf_now()[0], kf_pose=kf_now()[1])
             S["event"] = True
             say("bump: walking command without motion, wall marked ahead")
+            pr = S.get("prog")
+            if args.live and pr is not None:
+                pr["bumps"] += 1
+                if pr["bumps"] >= args.fail_bumps:
+                    S["fail"] = (pr["g"], "%d bumps on the way" % pr["bumps"])
 
 
 def kf_now():
@@ -440,6 +454,32 @@ def terrain_msg():
     return m
 
 
+def remaining(path, pose):
+    """Path length from the robot's nearest path point to the end (+ the distance to that point)."""
+    xy = path[:, :2]
+    d = np.hypot(xy[:, 0] - pose[0], xy[:, 1] - pose[1])
+    i = int(d.argmin())
+    return float(d[i] + np.hypot(*np.diff(xy[i:], axis=0).T).sum())
+
+
+def progress(now):
+    """(--live) Give the goal up when walking brings the robot no closer to it for --no_progress_s. The clock runs only
+    while the walker is in its policy state (standing / stopped by the pilot does not count)."""
+    g, path, pose = S["goal"], S.get("path"), S["pose"]
+    if not args.live or g is None or path is None or len(path) == 0 or pose is None or S.get("fail"):
+        return
+    pr = S.get("prog")
+    if pr is None or math.hypot(pr["g"][0] - g[0], pr["g"][1] - g[1]) > 1.0:
+        pr = S["prog"] = dict(g=g, best=float("inf"), t=now, bumps=0)
+    rem = remaining(path, pose)
+    if rem < pr["best"] - 0.3:
+        pr["best"], pr["t"] = rem, now
+    elif now - S.get("t_walk", 0.0) > 0.5:
+        pr["t"] = now                                                 # not walking: the clock waits
+    elif now - pr["t"] > args.no_progress_s:
+        S["fail"] = (pr["g"], "%.0f s walking without getting closer (%.1f m left)" % (now - pr["t"], rem))
+
+
 def decide():
     """Every tick: is a new layer and goal due? The work thread computes it between two scans. With the plan in this
     (executor) thread the two threads fought over the GIL and the scan thread got ~0 scans/s for minutes (NX 12-21)."""
@@ -448,6 +488,9 @@ def decide():
     if P is None or pose is None or S.get("reset") or S.get("want") is not None:
         return
     g, now = S["goal"], time.time()
+    progress(now)
+    if S.get("fail"):
+        S["event"] = True
     reached = g is not None and P.L is not None and P.arrived(pose, g)
     since = now - S.get("t_dec", 0.0)
     if since < args.min_decide or not (reached or S["event"] or since >= args.decide):
@@ -467,13 +510,20 @@ def plan_step(reached):
                        for p in S["kf"]]
             say("loop closure: voxel map rebuilt (%d keyframes)" % len(S["kf"]))
         P.update_map(M, pose)
+        f = S.pop("fail", None)
+        if f is not None:
+            dur = P.give_up(f[0], now)
+            S["prog"] = None
+            say("gave up the goal (%.1f, %.1f): %s; skipping it and whatever lies behind it for %.0f s" % (
+                f[0][0], f[0][1], f[1], dur))
         t1 = time.time()
         goal, path = P.next_goal(pose, now)
         if goal is not None and reached and np.linalg.norm(np.subtract(goal, g)) < 0.6:
             P.reached_unresolved(g, now)
             goal, path = P.next_goal(pose, now)
-        ter = terrain_msg()
-    pub_ter.publish(ter)
+        ter = terrain_msg() if args.terrain_grid else None
+    if ter is not None:
+        pub_ter.publish(ter)
     S["goal"] = None if goal is None else tuple(goal)
     S["path"] = None if goal is None else np.asarray(path, float)
     if goal is None:
@@ -546,7 +596,7 @@ node.create_subscription(String, "/rudolph/clue_text", on_clue, 10)
 node.create_subscription(String, "/rudolph/clue_json", on_clue_json, 10)
 node.create_subscription(Empty, "/rudolph/victim_here", lambda m: found(*S["pose"][:2]) if S["pose"] else None, 10)
 node.create_subscription(PointStamped, "/clicked_point", lambda m: found(m.point.x, m.point.y), 10)
-pub_ter = node.create_publisher(OccupancyGrid, "/rudolph/terrain", 1)
+pub_ter = node.create_publisher(OccupancyGrid, "/rudolph/terrain", 1) if args.terrain_grid else None
 pub_cloud = node.create_publisher(PointCloud2, "/rudolph/voxel_cloud", 1)
 pub_goal = node.create_publisher(PoseStamped, "/rudolph/goal", 2)
 pub_path = node.create_publisher(PathMsg, "/rudolph/voxel_path", 2)

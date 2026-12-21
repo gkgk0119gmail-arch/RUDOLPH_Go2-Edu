@@ -288,3 +288,39 @@ def test_corner_of_ramp_and_stage_is_rim():
         up = p[(p[:, 2] > 0.4) & (p[:, 0] > 2) & (p[:, 0] < 8)]
         bad = [q for q in up if w.support(q[0], q[1], q[2] + 0.1) < q[2] - 0.3]
         assert len(up) > 100 and not bad, (off, np.round(bad, 2))
+
+
+def test_given_up_goal_and_goals_behind_it_are_skipped():
+    """12-21 hallway run: the robot walked at one goal between chairs for 190 s and came back to it 7 times. A given-up
+    goal, and goals whose path runs through it, stay out for fail_s (twice as long the second time)."""
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(1.0, 3.2, 0.2))
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    pose = (3.0, 3.0, 0.0, 0.0)
+    P.update_map(m, pose)
+    g1, _ = P.next_goal(pose, 0.0)
+    assert g1 is not None
+    assert P.give_up(g1, 0.0) == P.fail_s
+    g2, path = P.next_goal(pose, 1.0)
+    assert g2 is not None and math.hypot(g2[0] - g1[0], g2[1] - g1[1]) >= P.fail_r
+    far = np.hypot(path[:, 0] - pose[0], path[:, 1] - pose[1]) > 1.2
+    assert (np.hypot(path[far, 0] - g1[0], path[far, 1] - g1[1]) >= 0.6 * P.fail_r).all()
+    assert P.give_up(g1, 2.0) == 2 * P.fail_s                       # same place again: twice as long
+    P.failed = []                                                     # expired
+    g3, _ = P.next_goal(pose, 1e4)
+    assert g3 is not None
+
+
+def test_goal_is_held_while_the_robot_walks_to_it():
+    """The goal stays put (within hold_r) as the robot walks toward it, instead of following the cluster's nearest node."""
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(1.0, 3.2, 0.2))
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    pose = (2.0, 3.0, 0.0, 0.0)
+    P.update_map(m, pose)
+    g1, path = P.next_goal(pose, 0.0)
+    for k in (2, 4, 6):
+        q = path[min(k, len(path) - 1)]
+        pose = (float(q[0]), float(q[1]), 0.0, math.atan2(g1[1] - q[1], g1[0] - q[0]))
+        g, path2 = P.next_goal(pose, float(k))
+        assert math.hypot(g[0] - g1[0], g[1] - g1[1]) < P.hold_r

@@ -55,10 +55,11 @@ def tour_dp(start, T, w):
 
 class VoxelPlanner:
     def __init__(self, belief, a=1.0, turn_s=6.0, band_s=20.0, cluster_m=2.0, max_clusters=9, t0=10.0, stuck_s=30.0,
-                 arrive=0.5, keep=0.85, layer_kw=None):
+                 arrive=0.5, keep=0.6, hold_r=1.5, fail_s=180.0, fail_r=1.5, layer_kw=None):
         self.b, self.a, self.turn_s, self.band_s = belief, a, turn_s, band_s
         self.cluster_m, self.max_clusters, self.t0, self.stuck_s, self.arrive = cluster_m, max_clusters, t0, stuck_s, arrive
-        self.layer_kw, self.keep = layer_kw or {}, keep
+        self.layer_kw, self.keep, self.hold_r = layer_kw or {}, keep, hold_r
+        self.fail_s, self.fail_r, self.failed, self.failed_at = fail_s, fail_r, [], []
         self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
         self.gave_up = []
         self.info = {}
@@ -229,6 +230,9 @@ class VoxelPlanner:
         skip = np.zeros(n, bool)                                      # not even as the stop of a cluster beside it
         for q, _ in self.exclude:
             skip |= np.linalg.norm(c["xyz"] - np.asarray(q)[None], axis=1) < 0.7
+        self.failed = [(q, u) for q, u in self.failed if u > t]
+        if self.failed:
+            skip |= self._through_failed(c["node"], s, pred, d, pose)
         # pooled clues: goals on the way to that floor (off every floor height, in the right direction)
         here = int(b.levels.floor_of(pose[2]))
         for w, p, tf in b.pools():
@@ -243,7 +247,7 @@ class VoxelPlanner:
             E += w * p * (q / q.sum() if q.sum() > 0 else gsh)
         C = d[c["node"]]
         # clusters (same floor, within cluster_m)
-        cl = []
+        cl, mem = [], {}
         for i in np.argsort(C):
             if skip[i]:
                 continue
@@ -251,9 +255,24 @@ class VoxelPlanner:
                 if c["floor"][k["rep"]] == c["floor"][i] and \
                         np.linalg.norm(c["xyz"][k["rep"]] - c["xyz"][i]) <= self.cluster_m:
                     k["E"] += E[i]
+                    mem[i] = k
                     break
             else:
                 cl.append(dict(rep=i, E=float(E[i])))
+                mem[i] = cl[-1]
+        # the goal the robot walks to stays where it is while its frontier is open (within hold_r): the nearest-in-time
+        # node of its cluster moves with the robot, and a goal that moved > 1 m lost the 'keep' test (12-21 hallway: a
+        # new goal every few seconds, back and forth between rooms)
+        held = None
+        sig = (len(b.clues), sum(f is not None for f in b.found), len(b.floors))
+        news, self._sig = sig != getattr(self, "_sig", sig), sig    # a clue, a find or a new floor: choose afresh
+        if self.goal is not None and not news:
+            dq = np.linalg.norm(c["xyz"] - np.asarray(self.goal)[None], axis=1)
+            dq[skip] = np.inf
+            i = int(dq.argmin())
+            if dq[i] < self.hold_r and i in mem:
+                held = mem[i]
+                held["rep"] = i
         cl = [k for k in cl if k["E"] > 1e-9]
         if not cl and self.exclude and not _again:                   # only given-up goals are left: try them again
             self.exclude, self.gave_up = [], []
@@ -262,7 +281,10 @@ class VoxelPlanner:
             self.goal, self.path = None, []
             return None, []
         cross = np.array([b.floors[f] != here for f in c["floor"]]) * self.band_s
-        cl = sorted(cl, key=lambda k: -k["E"] / (C[k["rep"]] + cross[k["rep"]] + self.t0))[:self.max_clusters]
+        cl = sorted(cl, key=lambda k: -k["E"] / (C[k["rep"]] + cross[k["rep"]] + self.t0))
+        if held is not None and held["E"] > 1e-9 and not any(k is held for k in cl[:self.max_clusters]):
+            cl = cl[:self.max_clusters - 1] + [held]
+        cl = cl[:self.max_clusters]
         reps = np.array([k["rep"] for k in cl])
         w = np.array([k["E"] for k in cl])
         start = C[reps] + cross[reps]
@@ -277,10 +299,10 @@ class VoxelPlanner:
             seq, cost = tour_dp(start, T, w)
             # keep walking to the goal the robot already has unless another tour is clearly better: two goals of equal
             # worth on either side would otherwise make it turn back and forth on the spot
-            if self.goal is not None:
-                q = np.linalg.norm(c["xyz"][reps] - np.asarray(self.goal)[None], axis=1)
-                k = int(q.argmin())
-                if q[k] < self.cluster_m * 0.5 and k != seq[0]:
+            hk = [j for j, k in enumerate(cl) if k is held]
+            if hk:
+                k = hk[0]
+                if k != seq[0]:
                     only = np.full(len(reps), 1e6)
                     only[k] = start[k]
                     s2, c2 = tour_dp(only, T, w)
@@ -302,6 +324,37 @@ class VoxelPlanner:
         off = abs(goal[2] - min(self.b.levels.z.values(), key=lambda z: abs(z - goal[2]))) > 0.25
         return math.hypot(goal[0] - pose[0], goal[1] - pose[1]) < (0.2 if off else self.arrive) and \
             abs(goal[2] - pose[2]) < (0.25 if off else 0.5)
+
+    def give_up(self, goal, t):
+        """Walking brought the robot no closer (clutter the map calls open: chair legs, a gap too narrow for the body):
+        skip goals within fail_r of it and goals whose path runs through there for fail_s, twice as long every time it
+        happens at the same place (at most 8x). -> seconds"""
+        k = sum(np.linalg.norm(np.subtract(goal[:2], q[:2])) < self.fail_r for q in self.failed_at)
+        self.failed_at.append(tuple(goal))
+        dur = self.fail_s * 2 ** min(k, 3)
+        self.failed.append((tuple(goal), t + dur))
+        if self.goal is not None and np.linalg.norm(np.subtract(self.goal[:2], goal[:2])) < self.fail_r:
+            self.goal, self.path = None, []
+        return dur
+
+    def _through_failed(self, cand, s, pred, d, pose):
+        """Candidates within fail_r of a given-up goal, or whose shortest path passes within 0.6 fail_r of one (not
+        counting the part within 1.2 m of the robot: it often stands right where it gave up)."""
+        xyz = self.L.node_xyz(np.arange(self.L.N))
+        bad = np.zeros(self.L.N, bool)
+        for q, _ in self.failed:
+            bad |= np.linalg.norm(xyz[:, :2] - np.asarray(q[:2])[None], axis=1) < 0.6 * self.fail_r
+        bad &= np.hypot(xyz[:, 0] - pose[0], xyz[:, 1] - pose[1]) > 1.2
+        thr = bad.copy()
+        order = np.argsort(d)
+        for n in order[np.isfinite(d[order])]:                    # a tree node is reached after its parent
+            p = pred[n]
+            if p >= 0 and thr[p]:
+                thr[n] = True
+        out = thr[cand]
+        for q, _ in self.failed:
+            out |= np.linalg.norm(xyz[cand, :2] - np.asarray(q[:2])[None], axis=1) < self.fail_r
+        return out
 
     def reached_unresolved(self, goal, t):
         """The robot stands at goal but it is still the best one (the camera never faced the rest): skip it a while,
