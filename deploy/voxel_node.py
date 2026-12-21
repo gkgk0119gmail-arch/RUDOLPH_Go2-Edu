@@ -67,6 +67,8 @@ ap.add_argument("--fail_bumps", type=int, default=2, help="(--live) bumps on the
 ap.add_argument("--carrot_los", type=int, default=1,
                 help="carrot = the farthest path point within --ahead whose straight line from the robot stays on mapped "
                      "traversable columns (no corner cutting)")
+ap.add_argument("--forgive_s", type=float, default=20.0,
+                help="(--live) nothing reachable this long while goals are given up -> try them again (0 = wait them out)")
 ap.add_argument("--carrot_min", type=float, default=0.4,
                 help="never send a carrot nearer than this [m] (the nav stands and clears its memory on 'ARRIVED' < 0.25 m)")
 ap.add_argument("--recover", type=float, default=3.0,
@@ -79,6 +81,9 @@ ap.add_argument("--still_s", type=float, default=8.0,
 ap.add_argument("--backout", type=int, default=1,
                 help="back out on /rudolph/backout (run_hipan_nav.py steps backward to it, no turning: a wedged robot "
                      "cannot turn); 0 = send the back point as /goal_pose")
+# sim 300 s: the robot crouched under a big chair (seat 0.44 m, legs 1 m apart) and was boxed in by the legs
+ap.add_argument("--creep_v", type=float, default=0.0,
+                help="path cost speed under low ceilings (crouch) [m/s]; low = avoid tables / chairs (0 = 0.3, as steps)")
 ap.add_argument("--boundary_w", type=float, default=1.5, help="path cost near the edge of the traversable area (x)")
 ap.add_argument("--boundary_l", type=float, default=0.25, help="its decay length [m]")
 ap.add_argument("--handoff", type=float, default=1.0,
@@ -169,8 +174,8 @@ def on_odom(m):
             b = to_map((p.x, p.y, p.z))
             S["pose"] = (float(b[0]), float(b[1]), S["pose"][2], math.atan2(R[1, 0], R[0, 0]) + S["T"][3])
             tr = S.setdefault("trail_xy", collections.deque(maxlen=200))
-            if not tr or math.hypot(b[0] - tr[-1][0], b[1] - tr[-1][1]) > 0.2:
-                tr.append((float(b[0]), float(b[1])))
+            if S.get("recov") is None and (not tr or math.hypot(b[0] - tr[-1][0], b[1] - tr[-1][1]) > 0.2):
+                tr.append((float(b[0]), float(b[1])))          # not while backing out: the trail is the way out
     slam_check(stamp(m), p.x, p.y, p.z)
 
 
@@ -270,7 +275,7 @@ def reset_map():
         scans.clear()
         dbgs.clear()
         S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
-                 want=None, prog=None, fail=None, recov=None, still=None, trail_xy=collections.deque(maxlen=200), slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None)
+                 want=None, prog=None, fail=None, recov=None, still=None, carrot_xy=None, trail_xy=collections.deque(maxlen=200), slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None)
     say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
 
 
@@ -388,7 +393,8 @@ def work():
             if P is None:
                 P = VoxelPlanner(Belief3D(pose[:2], zf, args.start_floor, n_unclued=args.n_unclued),
                                  layer_kw=dict(h_up=args.h_up, h_down=args.h_up, max_slope_deg=args.max_slope,
-                                               boundary_w=args.boundary_w, boundary_l=args.boundary_l))
+                                               boundary_w=args.boundary_w, boundary_l=args.boundary_l,
+                                               v_creep=args.creep_v if args.creep_v > 0 else None))
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
@@ -533,7 +539,16 @@ def stuck_check(now, v_cmd, v_est):
 def recover(now, why):
     """Back out ~1 m along the own trail, then plan again from there; the second time for one goal gives it up."""
     x, y = S["pose"][:2]
-    back = next((q for q in reversed(S.get("trail_xy", ())) if math.hypot(q[0] - x, q[1] - y) > 0.9), None)
+    # the way it came, ~1 m of it (a straight line to a point 1 m back cut across the chair leg it had walked around)
+    way, L_, tr = [(x, y)], 0.0, S.get("trail_xy", ())
+    for q in reversed(tr):
+        L_ += math.hypot(q[0] - way[-1][0], q[1] - way[-1][1])
+        way.append((float(q[0]), float(q[1])))
+        if L_ > 1.0:
+            break
+    for _ in range(max(len(way) - 2, 0) if L_ > 0.5 else 0):   # the trail now ends where the back-out ends
+        tr.pop()
+    back = np.array(way) if L_ > 0.5 else None
     S["still"] = (now, x, y)
     pr = S.get("prog")
     if pr is not None:
@@ -541,20 +556,30 @@ def recover(now, why):
         pr["t"] = now
         if pr["stuck"] >= 2:
             S["fail"] = (pr["g"], "%s twice on the way" % why)
+            cq = S.get("carrot_xy")
+            if why == "not moving" and cq is not None and math.hypot(cq[0] - x, cq[1] - y) > 0.2:
+                # it could not get to the carrot (sim: a glass wall it slid along, the map had floor behind it):
+                # what the bump detector does for a push, toward the carrot
+                with lock:
+                    M.add_bump(x, y, S["pose"][2], math.atan2(cq[1] - y, cq[0] - x), kf=kf_now()[0], kf_pose=kf_now()[1])
     if back is None:
         return
-    S["recov"] = (back, now + 6.0)
-    say("%s: backing out to (%.1f, %.1f)" % (why, back[0], back[1]))
+    S["recov"] = (back, now + 8.0)
+    say("%s: backing out %.1f m the way it came, to (%.1f, %.1f)" % (why, L_, back[-1, 0], back[-1, 1]))
 
 
 def still_check(now):
-    """(--live) Walking with a goal but not moving (standing at a door frame, turning blocked by chair legs)."""
+    """(--live) Walking with a goal but getting no nearer to the carrot (standing at a door frame, turning blocked by
+    chair legs, sliding along a glass wall)."""
     if not args.live or args.still_s <= 0 or S["pose"] is None:
         return
     x, y = S["pose"][:2]
     st = S.get("still")
+    cq = S.get("carrot_xy")
     walking = now - S.get("t_walk", 0.0) < 0.5 and S["goal"] is not None and S.get("recov") is None
-    if st is None or not walking or math.hypot(x - st[1], y - st[2]) > 0.25:
+    gain = 1.0 if st is None or cq is None else \
+        math.hypot(cq[0] - st[1], cq[1] - st[2]) - math.hypot(cq[0] - x, cq[1] - y)
+    if st is None or not walking or gain > 0.25:
         S["still"] = (now, x, y)
     elif now - st[0] > args.still_s:
         recover(now, "not moving")
@@ -663,6 +688,11 @@ def plan_step(reached):
         if now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
             say("nothing reachable left unsearched")
+        if args.live and now - S["none_t"] > args.forgive_s > 0 and P.failed:
+            with lock:
+                k = P.forgive()
+            S["none_t"], S["done"], S["event"] = None, False, True
+            say("nothing reachable for %.0f s: trying the %d given-up goals again" % (args.forgive_s, k))
         return
     S["none_t"], S["done"] = None, False
     yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
@@ -692,8 +722,12 @@ def carrot():
         return
     rc = S.get("recov")
     if rc is not None:
-        (bx, by), until = rc
-        if time.time() > until or math.hypot(bx - pose[0], by - pose[1]) < 0.3:
+        way, until = rc
+        dw = np.hypot(way[:, 0] - pose[0], way[:, 1] - pose[1])
+        seg = np.r_[0.0, np.cumsum(np.hypot(*np.diff(way, axis=0).T))]
+        j = int(np.argmin(dw))
+        bx, by = way[min(int(np.searchsorted(seg, seg[j] + 0.35)), len(way) - 1)]
+        if time.time() > until or dw[-1] < 0.25:
             S["recov"], S["event"] = None, True                       # backed out: plan again from here
         else:
             ox, oy = to_odom(bx, by)
@@ -715,6 +749,7 @@ def carrot():
     while args.carrot_min > 0 and k < len(xy) - 1 and math.hypot(xy[k, 0] - pose[0], xy[k, 1] - pose[1]) < args.carrot_min:
         k += 1
     q = xy[k]
+    S["carrot_xy"] = (float(q[0]), float(q[1]))
     ox, oy = to_odom(q[0], q[1])
     pub_nav.publish(pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(q[1] - pose[1], q[0] - pose[0]) - S["T"][3]))
 

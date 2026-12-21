@@ -396,7 +396,7 @@ class Layer:
     def __init__(self, st, org, zres, trail=(), fine=None, cres=0.2,
                  h_up=0.18, h_down=0.18, max_slope_deg=40.0, step_ignore=0.20,
                  fill_reach=5, n_levels=6, pending_frac=0.6, v_stand=0.6, v_slow=0.3, boundary_w=1.5,
-                 boundary_l=0.25):
+                 boundary_l=0.25, v_creep=None):
         from scipy.sparse import coo_matrix
 
         self.cres, self.zres, self.org = cres, zres, org
@@ -590,8 +590,11 @@ class Layer:
             keep |= np.abs(dz[src]) <= 0.06              # flat enough whatever the angle (noise)
             keep |= np.abs(dz[src]) >= 0.08               # a step (stairs): the step limit decides, not the slope
             src, dst, dzz = src[keep], dst[keep], dz[src][keep]
-            slow = (self.node_cls[src] == CREEP) | (self.node_cls[dst] == CREEP) | (np.abs(dzz) > 0.06)
+            creep = (self.node_cls[src] == CREEP) | (self.node_cls[dst] == CREEP)
+            slow = creep | (np.abs(dzz) > 0.06)
             t = dist / np.where(slow, v_slow, v_stand)
+            if v_creep is not None:                       # under furniture: only when there is no other way
+                t = np.where(creep, dist / v_creep, t)
             rows.append(src)
             cols.append(dst)
             wts.append(t)

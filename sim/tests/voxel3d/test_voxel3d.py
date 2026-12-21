@@ -306,9 +306,10 @@ def test_given_up_goal_and_goals_behind_it_are_skipped():
     far = np.hypot(path[:, 0] - pose[0], path[:, 1] - pose[1]) > 1.2
     assert (np.hypot(path[far, 0] - g1[0], path[far, 1] - g1[1]) >= 0.6 * P.fail_r).all()
     assert P.give_up(g1, 2.0) == 2 * P.fail_s                       # same place again: twice as long
-    P.failed = []                                                     # expired
-    g3, _ = P.next_goal(pose, 1e4)
+    assert P.forgive() == 2 and P.failed == []                        # nothing reachable: try them again
+    g3, _ = P.next_goal(pose, 3.0)
     assert g3 is not None
+    assert P.give_up(g1, 4.0) == 4 * P.fail_s                         # the history stays: next time longer still
 
 
 def test_goal_is_held_while_the_robot_walks_to_it():

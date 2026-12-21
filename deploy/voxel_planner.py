@@ -340,6 +340,13 @@ class VoxelPlanner:
             self.goal, self.path = None, []
         return dur
 
+    def forgive(self):
+        """Nothing reachable but goals were given up: try them again (a robot that was itself wedged gives up every goal
+        from the same spot). failed_at stays, so the next failure at the same place is skipped twice as long. -> n"""
+        n = len(self.failed)
+        self.failed = []
+        return n
+
     def _through_failed(self, cand, s, pred, d, pose):
         """Candidates within fail_r of a given-up goal, or whose shortest path passes within 0.6 fail_r of one (not
         counting the part within 1.2 m of the robot: it often stands right where it gave up)."""

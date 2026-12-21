@@ -121,6 +121,12 @@ class Robot:
             self.y, self.yaw = self.y + dy, ny
         elif self.clear(self.x, self.y, ny):
             self.yaw = ny
+        elif self.clear(self.x + dx, self.y + dy, self.yaw):          # the turn is blocked: the legs still step
+            self.x, self.y = self.x + dx, self.y + dy
+        elif self.clear(self.x + dx, self.y, self.yaw):
+            self.x = self.x + dx
+        elif self.clear(self.x, self.y + dy, self.yaw):
+            self.y = self.y + dy
         mx, my = (self.x - x0) / dt, (self.y - y0) / dt
         self.est = np.array([c * mx + s * my, -s * mx + c * my])
 
@@ -233,6 +239,7 @@ def main():
     T0 = time.time()
     nxt = dict(odo=0.0, scan=0.5, dep=0.6, dbg=0.0, cov=1.0, kf=0.0)
     still_t = 0.0
+    traj = []
     try:
         time.sleep(3.0)                 # node start-up
         T0 = time.time()
@@ -303,6 +310,10 @@ def main():
             if abs(rob.cmd[2]) > 0.3 and sp < 0.1:
                 stats["spin"] += step
                 stats["spin_" + why] += step
+            if t >= nxt.setdefault("traj", 0.0):
+                nxt["traj"] = t + 0.5
+                traj.append((round(t, 1), round(rob.x, 2), round(rob.y, 2), None if rob.goal is None else
+                             (round(rob.goal[0], 2), round(rob.goal[1], 2))))
             stamp = node.get_clock().now().to_msg()
             # ---- sensors
             if t >= nxt["dbg"]:
@@ -372,7 +383,7 @@ def main():
             proc.kill()
     res = dict(kind=args.kind, seed=args.seed, chairs=args.chairs, time=args.time, cov=float(seen.mean()),
                **{k: round(v, 1) for k, v in stats.items()}, **{k: ev[k] for k in ev if k != "status"},
-               status=ev["status"][-40:], end=(round(rob.x, 2), round(rob.y, 2)))
+               status=ev["status"][-40:], traj=traj, end=(round(rob.x, 2), round(rob.y, 2)))
     print(json.dumps({k: v for k, v in res.items() if k != "status"}))
     if args.out:
         json.dump(res, open(args.out, "w"), indent=1)
