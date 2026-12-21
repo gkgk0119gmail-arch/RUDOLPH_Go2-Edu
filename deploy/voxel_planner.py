@@ -191,6 +191,17 @@ class VoxelPlanner:
                 ok &= pas[A[0], A[1], Bb[2]] & pas[Bb[0], Bb[1], A[2]]
             rows.append(idx[A][ok])
             cols.append(idx[Bb][ok])
+        # a candidate owns every open cell around it, diagonal ones too: candidates are picked by an 8-neighbour test, and
+        # with the corner rule alone a node touching open space only diagonally owned nothing -> 'none worth going'
+        # (NX 12-21 20:29 replay: 2 frontier nodes, 0 open cells owned, robot idle 'nothing reachable left unsearched')
+        for di in ((-1, 0, 1) if getattr(self, "own_diag", True) else ()):
+            for dj in (-1, 0, 1):
+                if di or dj:
+                    ii, jj = ci + di, cj + dj
+                    k = (ii >= 0) & (ii < H) & (jj >= 0) & (jj < W)
+                    k[k] = ow[cf[k], ii[k], jj[k]]
+                    rows.append(idx[cf[k], ci[k], cj[k]])
+                    cols.append(idx[cf[k], ii[k], jj[k]])
         rows, cols = np.concatenate(rows), np.concatenate(cols)
         g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(idx.size, idx.size)).tocsr()
         _, own = multi_source(g, idx[cf, ci, cj], directed=False)
@@ -209,11 +220,24 @@ class VoxelPlanner:
             s = L.nearest_node(pose[0], pose[1], pose[2], r=1.2, dz=0.5)
         if s < 0:
             self.goal, self.path = None, []
+            self.info["why"] = "robot not on a walkable node (%d nodes)" % L.N
             return None, []
         d, pred = dijkstra(L.G, directed=True, indices=s, return_predecessors=True)
+        if np.isfinite(d).sum() < 5:
+            # the robot's node is cut off (clutter right around the legs, a crouch under a table edge): plan from the best
+            # connected node within 0.7 m instead (NX 12-21 20:54 replay: 'no frontier among 1 reachable nodes')
+            xyz = L.node_xyz(np.arange(L.N))
+            dd = np.hypot(xyz[:, 0] - pose[0], xyz[:, 1] - pose[1])
+            near = np.flatnonzero((dd < 0.7) & (np.abs(xyz[:, 2] - pose[2]) < 0.5))
+            best = np.isfinite(d).sum()
+            for s2 in near[np.argsort(dd[near])][:8]:
+                d2, p2 = dijkstra(L.G, directed=True, indices=int(s2), return_predecessors=True)
+                if np.isfinite(d2).sum() > max(best, 4):
+                    s, d, pred, best = int(s2), d2, p2, np.isfinite(d2).sum()
         c = self._candidates(d)
         if c is None:
             self.goal, self.path = None, []
+            self.info["why"] = "no frontier among %d reachable nodes" % int(np.isfinite(d).sum())
             return None, []
         n, own = len(c["node"]), c["own"]
         sel = own >= 0
@@ -279,6 +303,9 @@ class VoxelPlanner:
             return self.next_goal(pose, t, _again=True)
         if not cl:
             self.goal, self.path = None, []
+            self.info["why"] = ("%d frontier nodes, %d skipped (given up %d, reached %d), none worth going: open cells "
+                                "owned %d, unfound %.2f, belief %.3f") % (
+                n, int(skip.sum()), len(self.failed), len(self.exclude), int(G.sum()), rest, float(M.sum()))
             return None, []
         cross = np.array([b.floors[f] != here for f in c["floor"]]) * self.band_s
         cl = sorted(cl, key=lambda k: -k["E"] / (C[k["rep"]] + cross[k["rep"]] + self.t0))

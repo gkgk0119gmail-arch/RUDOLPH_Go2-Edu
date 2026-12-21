@@ -108,6 +108,8 @@ ap.add_argument("--disp_frame", default="level",
 ap.add_argument("--arrive", type=float, default=0.8,
                 help="the goal counts as reached this near (xy) [m] (0.5 before 12-21: the robot stopped next to goals "
                      "the map never called reached)")
+ap.add_argument("--own_diag", type=int, default=1,
+                help="frontier nodes own diagonal open cells too (12-21: 0 = 'none worth going' with open space beside)")
 ap.add_argument("--z_mode", choices=("flat", "slam"), default="flat",
                 help="flat: one floor at the feet (z = 0), FAST-LIO z ignored; slam: FAST-LIO z + VerticalLock (floors)")
 ap.add_argument("--depth_hz", type=float, default=3.0, help="D435i depth into the map [Hz] (0 = LiDAR only)")
@@ -421,6 +423,7 @@ def work():
                                  layer_kw=dict(h_up=args.h_up, h_down=args.h_up, max_slope_deg=args.max_slope,
                                                boundary_w=args.boundary_w, boundary_l=args.boundary_l,
                                                v_creep=args.creep_v if args.creep_v > 0 else None))
+                P.own_diag = bool(args.own_diag)
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
@@ -708,8 +711,9 @@ def plan_step(reached):
     if goal is None:
         if now - S.get("t_hb", 0.0) > 10.0:            # the 'scans ...' line below only comes with a goal
             S["t_hb"] = now
-            log.info("no goal: scans %d, depth %d, blocks %d, nodes %d, layer %.0f ms" % (
-                S["n"], S.get("n_depth", 0), M.n, P.L.N if P.L is not None else 0, (t1 - t0) * 1e3))
+            log.info("no goal (%s): scans %d, depth %d, blocks %d, nodes %d, layer %.0f ms" % (
+                getattr(P, "info", {}).get("why", "?"), S["n"], S.get("n_depth", 0), M.n,
+                P.L.N if P.L is not None else 0, (t1 - t0) * 1e3))
         S["none_t"] = S["none_t"] or now
         if now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
