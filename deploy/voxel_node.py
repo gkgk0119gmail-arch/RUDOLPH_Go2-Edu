@@ -124,6 +124,17 @@ ap.add_argument("--pend_open", type=int, default=2, help="floor whose body volum
 ap.add_argument("--clear_bumps", type=int, default=1, help="(--live) forget bump walls once before saying exploration is complete")
 ap.add_argument("--dead_after", type=int, default=2, help="(--live) a goal given up this often at one place is never tried again (0 = always retried)")
 ap.add_argument("--near_done", type=int, default=1, help="everything within 1.5 m of the walked path counts as explored (0 = old: wall cells flickering to unknown drew the robot back)")
+ap.add_argument("--frontier_r", type=float, default=0.0, help="a node within this of open space is a frontier [m] (0 = 1 cell, old)")
+ap.add_argument("--frontier_far", type=float, default=1.0,
+                help="nothing within frontier_r of open space: look again with this before 'exploration complete' [m]")
+ap.add_argument("--far_gain", type=int, default=0, help="a frontier_far goal must own this many open cells")
+ap.add_argument("--exhaust_r", type=float, default=4.0,
+                help="stood at a goal: unknown cells in sight this close, still unknown 2 s later, are done [m] (0 = off)")
+ap.add_argument("--stall_m", type=float, default=30.0,
+                help="the last this many metres walked looked at fewer than --stall_cells new cells: exploration complete "
+                     "(0 = off; no clues only)")
+ap.add_argument("--stall_cells", type=int, default=50, help="see --stall_m (0.2 m cells: 50 = 2 m2)")
+ap.add_argument("--arrive_dead", type=int, default=2, help="a spot stood at this often that is still a frontier is never chosen again (0 = off)")
 ap.add_argument("--grid_m", type=float, default=160.0,
                 help="side of the planner's 2D map, centred on the start [m] (was 80: the 12-21 basement corridor is 58 m long, the robot turned back 40 m out where the map ended)")
 ap.add_argument("--home", type=int, default=1,
@@ -301,7 +312,8 @@ def reset_map():
         scans.clear()
         dbgs.clear()
         S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
-                 want=None, prog=None, fail=None, recov=None, still=None, carrot_xy=None, trail_xy=collections.deque(maxlen=200), slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None)
+                 want=None, prog=None, fail=None, recov=None, still=None, carrot_xy=None, trail_xy=collections.deque(maxlen=200), slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None,
+                 stall_h=None, stall_lp=None, stalled=False)
     say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
 
 
@@ -455,6 +467,9 @@ def work():
                 P.pend_open = int(args.pend_open)
                 P.dead_after = args.dead_after
                 P.near_done = bool(args.near_done)
+                P.frontier_r = args.frontier_r
+                P.frontier_far, P.far_gain, P.exhaust_r = args.frontier_far, args.far_gain, args.exhaust_r
+                P.arrive_dead = args.arrive_dead
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
@@ -719,6 +734,42 @@ def decide():
     S["want"] = reached
 
 
+def stall_check(pose, wide):
+    """Exploration complete when walking stopped paying: the last stall_m metres walked to goals only the wide look
+    found (the frontier beside the walked nodes used up) added fewer than stall_cells searched cells. All walking
+    counted, the walk back up a seen corridor to its unexplored far end fired it at 0.76 coverage (sim). After full coverage the basement-map sim walked 150-250 m more between rooms seen only as walls (no
+    floor returns) at both ends of the 58 m corridor; real dark or glossy floors behind a door do the same.
+    -> (new cells,) once when it fires, else None. (called under lock)"""
+    if args.stall_m <= 0 or S.get("stalled") or P.b.clues or S.get("homing"):
+        return None
+    lp = S.get("stall_lp")
+    S["stall_lp"] = (pose[0], pose[1])
+    h = S.get("stall_h")
+    if h is None:
+        h = S["stall_h"] = collections.deque()
+        S["walk_m"] = 0.0
+    if lp is not None and wide:
+        S["walk_m"] += math.hypot(pose[0] - lp[0], pose[1] - lp[1])
+    n = int(P.b.searched.sum())
+    h.append((S["walk_m"], n))
+    while len(h) > 1 and h[1][0] <= S["walk_m"] - args.stall_m:
+        h.popleft()
+    if h[0][0] > S["walk_m"] - args.stall_m:                        # not that far walked yet
+        return None
+    k = n - h[0][1]
+    if k >= args.stall_cells:
+        return None
+    if args.live and args.clear_bumps:
+        nb = M.clear_bumps()
+        if nb:
+            # a bump wall in a narrow spot sealed the rest of the corridor; the wide look kept the robot busy with
+            # rooms seen as walls only, so the no-goal branch never forgot it (sim: complete at 0.78 coverage)
+            S["stall_h"] = None
+            return ("bumps", nb)
+    S["stalled"], S["done"] = True, True
+    return (k,)
+
+
 def plan_step(reached):
     """New layer + goal (work thread)."""
     pose, g = S["pose"], S["goal"]
@@ -744,12 +795,33 @@ def plan_step(reached):
             else:
                 say("gave up the goal (%.1f, %.1f): %s; skipping it and whatever lies behind it for %.0f s" % (
                     f[0][0], f[0][1], f[1], dur))
+        if g is not None and P.arrived(pose, g) and not S.get("homing"):
+            P.note_arrival(g)
         t1 = time.time()
         goal, path = P.next_goal(pose, now)
+        if goal is not None and P.info.get("wide") and (S.get("wide_g") is None or
+                                                       np.linalg.norm(np.subtract(goal, S["wide_g"])) > 1.0):
+            S["wide_g"] = tuple(goal)
+            say("no frontier next to the walked nodes: wider look found (%.1f, %.1f), %d open cells" % (
+                goal[0], goal[1], int(P.info["G"][0])))
         if goal is not None and reached and np.linalg.norm(np.subtract(goal, g)) < 0.6:
             P.reached_unresolved(g, now)
             goal, path = P.next_goal(pose, now)
+        exl, P.exh_log = P.exh_log, []
+        stall = stall_check(pose, goal is not None and bool(P.info.get("wide")))
+        if S.get("stalled"):
+            goal, path = None, []
         ter = terrain_msg() if args.terrain_grid else None
+    for q, k in exl:
+        if k >= 10:
+            say("stood at (%.1f, %.1f) and looked: %d cells around it stay unknown (no returns), done with them" % (
+                q[0], q[1], k))
+    if stall and stall[0] == "bumps":
+        say("walking finds nothing new: forgetting the bump walls in %d blocks (a narrow spot may have closed the way) "
+            "before saying exploration complete" % stall[1])
+    elif stall:
+        say("exploration complete: the last %.0f m walked looked at only %d new cells (%.1f m2): what is left does not "
+            "resolve by walking to it" % (args.stall_m, stall[0], stall[0] * 0.04))
     if ter is not None:
         pub_ter.publish(ter)
     S["goal"] = None if goal is None else tuple(goal)
@@ -774,14 +846,14 @@ def plan_step(reached):
         if now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
             say("exploration complete: nothing reachable left unsearched")
-        if args.live and now - S["none_t"] > args.forgive_s > 0 and P.failed:
+        if args.live and now - S["none_t"] > args.forgive_s > 0 and P.failed and not S.get("stalled"):
             with lock:
                 k = P.forgive()
             S["none_t"], S["done"], S["event"] = None, False, True
             say("nothing reachable for %.0f s: trying the %d given-up goals again" % (args.forgive_s, k))
             return
         home = S.get("home")
-        if not (args.home and S["done"] and home is not None and not P.failed and
+        if not (args.home and S["done"] and home is not None and (not P.failed or S.get("stalled")) and
                 math.hypot(pose[0] - home[0], pose[1] - home[1]) > 1.0):
             S["homing"] = False
             return

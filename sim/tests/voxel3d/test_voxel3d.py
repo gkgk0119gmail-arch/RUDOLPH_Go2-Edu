@@ -386,3 +386,63 @@ def test_goal_given_up_twice_is_never_chosen_again():
     assert P.dead and not P.failed
     g2, _ = P.next_goal(pose, t)
     assert g2 is None or np.hypot(g2[0] - g[0], g2[1] - g[1]) >= P.fail_r
+
+
+def test_spot_reached_twice_and_still_open_is_never_chosen_again():
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(2, 6, 0.3))
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    pose = (2.0, 3.0, 0.0, 0.0)
+    P.update_map(m, pose)
+    g, _ = P.next_goal(pose, 0.0)
+    assert g is not None
+    P.note_arrival(g)
+    P.note_arrival(g)                                                # same goal: counted once
+    g2, _ = P.next_goal(pose, 1.0)
+    assert g2 is not None and np.hypot(g2[0] - g[0], g2[1] - g[1]) < 1.0   # once: still worth going
+    P.note_arrival(tuple(np.add(g, (0.0, 0.4, 0.0))))                # stood there again (another goal instance)
+    g3, _ = P.next_goal(pose, 2.0)
+    assert g3 is None or np.hypot(g3[0] - g[0], g3[1] - g[1]) >= 1.0
+
+
+def test_wide_frontier_only_when_nothing_is_left():
+    """frontier_far is tried only when frontier_r finds nothing, and frontier_r is back to its value afterwards."""
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    P.frontier_r, P.frontier_far = 0.0, 1.0
+    seen = []
+
+    def fake(pose, t, _again=False):
+        seen.append(P.frontier_r)
+        P.info = {"why": "none at %.1f" % P.frontier_r}
+        return ((5.0, 3.0, 0.0), [(2.0, 3.0, 0.0)]) if P.frontier_r >= 1.0 else (None, [])
+    P._next_goal = fake
+    g, _ = P.next_goal((2.0, 3.0, 0.0, 0.0), 0.0)
+    assert g == (5.0, 3.0, 0.0) and seen == [0.0, 1.0] and P.frontier_r == 0.0 and P.info.get("wide")
+    P.frontier_far = 0.0                                             # off: the narrow answer stands
+    seen.clear()
+    g, _ = P.next_goal((2.0, 3.0, 0.0, 0.0), 1.0)
+    assert g is None and seen == [0.0] and P.info["why"] == "none at 0.0"
+
+
+def test_unknown_cells_left_after_standing_there_are_done():
+    """Stood at a goal and the unknown cells around it stayed unknown 2 s later: they are done for good, and only those
+    (known floor the camera has not looked at stays open)."""
+    from clue.search2d import CELL, UNK
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(2, 6, 0.3))
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    P.exhaust_r, P.exhaust_all = 3.5, True                             # reaches the unknown band along the walls
+    pose = (2.0, 3.0, 0.0, 0.0)
+    P.update_map(m, pose)
+    g, _ = P.next_goal(pose, 0.0)
+    assert g is not None
+    P.b.t = 0.0
+    P.note_arrival(g)
+    P.next_goal(pose, 1.0)
+    assert not P.exh.any()                                             # not yet: the sensors get 2 s to look
+    P.next_goal(pose, 3.0)
+    f = int(P.b.fidx(np.array([g[2]]))[0])
+    i, j = np.nonzero(P.exh[f])
+    assert len(i) > 0 and (P.b.known[f][i, j] == UNK).all()
+    x, y = (i + P.b.g0[0] + 0.5) * CELL, (j + P.b.g0[1] + 0.5) * CELL
+    assert np.hypot(x - g[0], y - g[1]).max() < 3.5 + CELL

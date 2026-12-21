@@ -63,6 +63,10 @@ class VoxelPlanner:
         # a goal given up dead_after times at the same place (one retry) is never chosen again, forgive() or not (12-22 basement-map
         # sim: a gap the body did not fit through was retried every few minutes, back and forth along the corridor)
         self.dead, self.dead_after = [], 2
+        # a spot the robot stood at arrive_dead times that is still a frontier is never chosen again: open cells it cannot
+        # resolve (under tables, behind a partition) were revisited every few minutes after full coverage (12-22 sim)
+        self.arrivals, self.arrive_dead, self._last_arr, self.wide_goals = [], 2, None, []
+        self.exhaust_r, self.exhaust_s, self._exh_q, self.exh_log = 0.0, 2.0, [], []
         self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
         self.gave_up = []
         self.info = {}
@@ -216,12 +220,21 @@ class VoxelPlanner:
             # within pend_r of where the robot walked counts as explored: wall cells that flicker OCC <-> unknown (carved
             # by grazing beams, never camera-searched because rays stop at walls) were a frontier again after every pass
             open_ &= ~self.visited
+        # only while still unknown: the LiDAR's blind ring round the legs is unknown too while the robot stands there,
+        # and floor seen later from further away must be open again for the camera (box worlds 0.79 -> 0.74 without)
+        open_ &= ~(self._exhausted(open_) & (b.known == UNK))
         r = np.flatnonzero(np.isfinite(d))
         p = L.node_xyz(r)
         nf = b.fidx(p[:, 2])
         ni, nj = b.cell(p[:, 0], p[:, 1])
         ins = (ni >= 0) & (ni < b.n) & (nj >= 0) & (nj < b.n)
-        near = np.stack([ndimage.binary_dilation(o, structure=np.ones((3, 3))) for o in open_])
+        fr = getattr(self, "frontier_r", 0.0)
+        rc = max(int(round(fr / CELL)), 1)
+        st = np.hypot(*np.mgrid[-rc:rc + 1, -rc:rc + 1]) <= rc + 0.01
+        # frontier_r: a node within this of open space is a frontier. With 1 cell (old) a band of cells the camera looked
+        # over, or the robot passed near, between the last nodes and the open space left no frontier at all on the real
+        # glossy corridor ('1 frontier node, owns 1 cell' -> exploration complete at 11 m, run-3 bag B replay)
+        near = np.stack([ndimage.binary_dilation(o, structure=st) for o in open_])
         sel = ins.copy()
         sel[ins] = near[nf[ins], ni[ins], nj[ins]]
         r, nf, ni, nj, p = r[sel], nf[sel], ni[sel], nj[sel], p[sel]
@@ -241,7 +254,8 @@ class VoxelPlanner:
             ws = (slice(max(lo[0], 0), min(hi[0], b.n)), slice(max(lo[1], 0), min(hi[1], b.n)))
         ow = open_[:, ws[0], ws[1]]
         F, H, W = ow.shape
-        pas = ow.copy()
+        # ownership spreads through open cells only (old), or also through the band of non-wall cells around them
+        pas = ow | (b.known[:, ws[0], ws[1]] != OCC) if rc > 1 else ow.copy()
         cf, ci, cj = nf[c], ni[c] - ws[0].start, nj[c] - ws[1].start
         inw = (ci >= 0) & (ci < H) & (cj >= 0) & (cj < W)
         c, cf, ci, cj = c[inw], cf[inw], ci[inw], cj[inw]
@@ -274,12 +288,36 @@ class VoxelPlanner:
         own[~ow] = -1
         return dict(node=r[c], floor=cf, xyz=p[c], own=own, ws=ws, rc=(ni[c], nj[c]), dist=dist.reshape(F, H, W))
 
-    def next_goal(self, pose, t, _again=False):
-        """-> (goal xyz or None, path [M, 3]). Keeps excluding goals the robot reached without resolving them."""
+    def next_goal(self, pose, t):
+        """-> (goal xyz or None, path [M, 3]). Keeps excluding goals the robot reached without resolving them.
+
+        Nothing within frontier_r of open space: look again with frontier_far before saying nothing is left. On the real
+        glossy corridor the last nodes ended 0.8 m short of the open cells ('exploration complete' at 11 m, run-3 bag B
+        replay); a wide band all the time walked 30-80 % more in the basement-map sim (goals beside seen space)."""
+        g, path = self._next_goal(pose, t)
+        far, fr = getattr(self, "frontier_far", 0.0), getattr(self, "frontier_r", 0.0)
+        if g is None and far > fr:
+            why, mg = self.info.get("why", ""), getattr(self, "min_gain", 0)
+            # wide: only a big open area (a corridor the band hid) is worth it; small leftovers at both ends of a long
+            # corridor made it walk 50 m back and forth after full coverage (basement-map sim, 157 -> 330 m walked)
+            self.frontier_r, self.min_gain = far, max(mg, getattr(self, "far_gain", 0))
+            try:
+                g, path = self._next_goal(pose, t)
+            finally:
+                self.frontier_r, self.min_gain = fr, mg
+            if g is None:
+                self.info["why"] = why
+            else:
+                self.info["wide"] = True
+                if not any(np.linalg.norm(np.subtract(g[:2], q[:2])) < 0.5 for q in self.wide_goals):
+                    self.wide_goals = (self.wide_goals + [tuple(g)])[-200:]
+        return g, path
+
+    def _next_goal(self, pose, t, _again=False):
         from scipy.sparse.csgraph import dijkstra
 
         b, L = self.b, self.L
-        self.info = {}
+        self.info, self._now = {}, t
         s = L.nearest_node(pose[0], pose[1], pose[2])
         if s < 0:
             s = L.nearest_node(pose[0], pose[1], pose[2], r=1.2, dz=0.5)
@@ -327,6 +365,7 @@ class VoxelPlanner:
             skip |= self._through_failed(c["node"], s, pred, d, pose)
         for q in self.dead:
             skip |= np.linalg.norm(c["xyz"][:, :2] - np.asarray(q[:2])[None], axis=1) < self.fail_r
+        skip |= self._arrived_often(c["xyz"])
         # pooled clues: goals on the way to that floor (off every floor height, in the right direction)
         here = int(b.levels.floor_of(pose[2]))
         for w, p, tf in b.pools():
@@ -377,7 +416,7 @@ class VoxelPlanner:
         cl = [k for k in cl if k["E"] > 1e-9]
         if not cl and self.exclude and not _again:                   # only given-up goals are left: try them again
             self.exclude, self.gave_up = [], []
-            return self.next_goal(pose, t, _again=True)
+            return self._next_goal(pose, t, _again=True)
         if not cl:
             self.goal, self.path = None, []
             self.info["why"] = ("%d frontier nodes, %d skipped (given up %d, reached %d), none worth going: open cells "
@@ -424,7 +463,8 @@ class VoxelPlanner:
             path.append(int(pred[path[-1]]))
         self.path = L.node_xyz(path[::-1])
         self.goal = self.path[-1]
-        self.info = dict(n_cand=n, E=w[seq], order=c["xyz"][reps[seq]], floor=here, cost=cost, time=float(d[g]))
+        self.info = dict(n_cand=n, E=w[seq], G=np.array([cl[j]["G"] for j in seq]), order=c["xyz"][reps[seq]],
+                         floor=here, cost=cost, time=float(d[g]))
         return self.goal, self.path
 
     def path_to(self, pose, xyz):
@@ -496,6 +536,70 @@ class VoxelPlanner:
         out = thr[cand]
         for q, _ in self.failed:
             out |= np.linalg.norm(xyz[cand, :2] - np.asarray(q[:2])[None], axis=1) < self.fail_r
+        return out
+
+    def _exhausted(self, open_):
+        """Unknown cells within exhaust_r (line of sight) of a goal the robot stood at that are still unknown exhaust_s
+        later: it went there and looked, nothing comes back from them (a room floor without returns: dark or glossy, a void) -> done.
+        The same room was a goal again from every node along its door, 36 m back each time after full coverage
+        (basement-map sim, side rooms seen as walls only). Known floor the camera has not looked at stays open."""
+        ex = getattr(self, "exh", None)
+        if ex is None or ex.shape != open_.shape:
+            v = np.zeros(open_.shape, bool)
+            if ex is not None:
+                v[:min(len(ex), len(v))] = ex[:min(len(ex), len(v))]
+            ex = self.exh = v
+        r, now, b = getattr(self, "exhaust_r", 0.0), getattr(self, "_now", None), self.b
+        if r <= 0 or now is None:
+            return ex
+        keep = []
+        for g, ta in self._exh_q:
+            if now - ta < getattr(self, "exhaust_s", 2.0):
+                keep.append((g, ta))
+                continue
+            try:
+                f = int(b.fidx(np.array([g[2]]))[0])
+            except (TypeError, ValueError):                             # a floor not in the map any more
+                continue
+            ci, cj = b.cell(np.array([g[0]]), np.array([g[1]]))
+            # in line of sight only (rays stop at a wall cell): a room behind a wall was not looked at from here
+            ang = np.linspace(-math.pi, math.pi, 240, endpoint=False)
+            st = np.arange(1, int(math.ceil(r / CELL)) + 1)
+            ii = np.floor(ci[0] + 0.5 + np.cos(ang)[:, None] * st).astype(int)
+            jj = np.floor(cj[0] + 0.5 + np.sin(ang)[:, None] * st).astype(int)
+            ins = (ii >= 0) & (ii < b.n) & (jj >= 0) & (jj < b.n) & (f < len(ex))
+            ii, jj = np.clip(ii, 0, b.n - 1), np.clip(jj, 0, b.n - 1)
+            clear = np.logical_and.accumulate(ins & (b.known[f][ii, jj] != OCC), axis=1)
+            ii, jj = ii[clear], jj[clear]
+            new = open_[f, ii, jj] & (b.known[f, ii, jj] == UNK) & ~ex[f, ii, jj]
+            ex[f, ii[new], jj[new]] = True
+            self.exh_log.append((g, int(new.sum())))
+        self._exh_q = keep
+        return ex
+
+    def note_arrival(self, goal):
+        """The robot stands at goal (once per goal)."""
+        if self._last_arr is not None and np.linalg.norm(np.subtract(goal[:2], self._last_arr[:2])) < 0.3:
+            return
+        self._last_arr = tuple(goal)
+        # a goal only the wide look found counts as arrive_dead arrivals: stood there once and still open, it is a spot
+        # the camera cannot clear (basement-map sim: 50 m trips between leftovers at both ends after full coverage)
+        wide = any(np.linalg.norm(np.subtract(goal[:2], q[:2])) < 0.5 for q in self.wide_goals)
+        self.arrivals += [tuple(goal)] * (max(self.arrive_dead, 1) if wide else 1)
+        if wide or getattr(self, "exhaust_all", False):
+            # only after the wide look (the frontier beside the walked nodes is used up): with every goal it cost sim box
+            # worlds 0.78 -> 0.73 (unknown floor the robot would have seen from the next goal anyway)
+            self._exh_q.append((tuple(goal), getattr(self.b, "t", None) or getattr(self, "_now", 0.0)))
+
+    def _arrived_often(self, xyz):
+        """Candidates within 1 m of a spot the robot stood at arrive_dead times."""
+        out = np.zeros(len(xyz), bool)
+        if not self.arrive_dead or len(self.arrivals) < self.arrive_dead:
+            return out
+        a = np.array(self.arrivals)[:, :2]
+        for q in a:
+            if (np.linalg.norm(a - q[None], axis=1) < 1.0).sum() >= self.arrive_dead:
+                out |= np.linalg.norm(xyz[:, :2] - q[None], axis=1) < 1.0
         return out
 
     def reached_unresolved(self, goal, t):
