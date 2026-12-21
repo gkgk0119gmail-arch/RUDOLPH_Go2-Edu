@@ -634,7 +634,13 @@ def still_check(now):
     walking = now - S.get("t_walk", 0.0) < 0.5 and S["goal"] is not None and S.get("recov") is None
     gain = 1.0 if st is None or cq is None else \
         math.hypot(cq[0] - st[1], cq[1] - st[2]) - math.hypot(cq[0] - x, cq[1] - y)
-    if st is None or not walking or gain > 0.25:
+    # a new goal (> 1 m away from the last) restarts the clock: turning round to it is not being wedged (NX 12-21
+    # basement: 'not moving' fired 1 s after the goal flipped behind the robot, which was walking at 0.45 m/s)
+    g, sg = S["goal"], S.get("still_goal")
+    newg = g is not None and (sg is None or math.hypot(g[0] - sg[0], g[1] - sg[1]) > 1.0)
+    if newg:
+        S["still_goal"] = g
+    if st is None or not walking or gain > 0.25 or newg:
         S["still"] = (now, x, y)
     elif now - st[0] > args.still_s:
         recover(now, "not moving")
