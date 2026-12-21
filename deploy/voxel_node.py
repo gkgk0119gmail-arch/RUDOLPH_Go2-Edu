@@ -62,6 +62,28 @@ ap.add_argument("--ahead", type=float, default=1.0,   # 3 m cut corners into wal
 ap.add_argument("--no_progress_s", type=float, default=15.0,
                 help="(--live, walking) not 0.3 m closer to the goal along its path for this long -> give it up [s]")
 ap.add_argument("--fail_bumps", type=int, default=2, help="(--live) bumps on the way to one goal -> give it up")
+# closed-loop sim (sim/voxel3d/ros_loop.py, 6 worlds with chairs, 180 s): 80 s of 180 stuck, 84 s turning on the spot.
+# The 1 m carrot cut corners into chair legs / table ends / floor edges and a wedged robot stayed wedged.
+ap.add_argument("--carrot_los", type=int, default=1,
+                help="carrot = the farthest path point within --ahead whose straight line from the robot stays on mapped "
+                     "traversable columns (no corner cutting)")
+ap.add_argument("--carrot_min", type=float, default=0.4,
+                help="never send a carrot nearer than this [m] (the nav stands and clears its memory on 'ARRIVED' < 0.25 m)")
+ap.add_argument("--recover", type=float, default=3.0,
+                help="(--live) walking command but no motion for this long [s] -> walk 1 m back along the own trail, then "
+                     "replan; twice for one goal -> give it up (0 = off)")
+# sim, same worlds: half of the stuck time was a robot that did not push (the nav stood facing a door frame, or could
+# not turn between chair legs): no wedge, the node gave up goal after goal from the same spot, then 'nothing reachable'.
+ap.add_argument("--still_s", type=float, default=8.0,
+                help="(--live, walking, with a goal) moved < 0.25 m in this long -> the same back-out (0 = off)")
+ap.add_argument("--backout", type=int, default=1,
+                help="back out on /rudolph/backout (run_hipan_nav.py steps backward to it, no turning: a wedged robot "
+                     "cannot turn); 0 = send the back point as /goal_pose")
+ap.add_argument("--boundary_w", type=float, default=1.5, help="path cost near the edge of the traversable area (x)")
+ap.add_argument("--boundary_l", type=float, default=0.25, help="its decay length [m]")
+ap.add_argument("--handoff", type=float, default=1.0,
+                help="count the goal as reached this far before its end along the path [m] and plan the next one, so the "
+                     "robot keeps walking (the camera sees 4 m; 0 = stop at the goal first)")
 ap.add_argument("--terrain_grid", action="store_true",
                 help="also publish the 2D /rudolph/terrain grid (only the old 2.5D nav planner uses it)")
 ap.add_argument("--min_scans", type=int, default=3)
@@ -146,6 +168,9 @@ def on_odom(m):
         if S["pose"] is not None:
             b = to_map((p.x, p.y, p.z))
             S["pose"] = (float(b[0]), float(b[1]), S["pose"][2], math.atan2(R[1, 0], R[0, 0]) + S["T"][3])
+            tr = S.setdefault("trail_xy", collections.deque(maxlen=200))
+            if not tr or math.hypot(b[0] - tr[-1][0], b[1] - tr[-1][1]) > 0.2:
+                tr.append((float(b[0]), float(b[1])))
     slam_check(stamp(m), p.x, p.y, p.z)
 
 
@@ -245,7 +270,7 @@ def reset_map():
         scans.clear()
         dbgs.clear()
         S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
-                 want=None, prog=None, fail=None, slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None)
+                 want=None, prog=None, fail=None, recov=None, still=None, trail_xy=collections.deque(maxlen=200), slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None)
     say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
 
 
@@ -257,6 +282,8 @@ def on_dbg(m):
     dbgs.append((now, float(d[11]), float(d[12]), float(d[9]) if d[9] > 0.05 else args.base_h))
     if int(d[0]) == 3:
         S["t_walk"] = now
+        if args.live and args.recover > 0:
+            stuck_check(now, math.hypot(d[1], d[2]), math.hypot(d[6], d[7]))
     if int(d[0]) == 3 and S["pose"] is not None:
         c = BUMP.update(now, float(d[1]), float(d[2]), float(d[6]), float(d[7]))
         if c is not None:
@@ -360,7 +387,8 @@ def work():
                 DET.process(M, pts, inten, ring.astype(np.int64), az, np.zeros(len(pts), int), org, zf, kf, kp)
             if P is None:
                 P = VoxelPlanner(Belief3D(pose[:2], zf, args.start_floor, n_unclued=args.n_unclued),
-                                 layer_kw=dict(h_up=args.h_up, h_down=args.h_up, max_slope_deg=args.max_slope))
+                                 layer_kw=dict(h_up=args.h_up, h_down=args.h_up, max_slope_deg=args.max_slope,
+                                               boundary_w=args.boundary_w, boundary_l=args.boundary_l))
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
@@ -488,6 +516,65 @@ def terrain_msg():
     return m
 
 
+def stuck_check(now, v_cmd, v_est):
+    """Commanded to walk, not moving: wedged (chair legs, a table end, a floor edge the carrot cut across)."""
+    if S.get("recov") is not None or S["pose"] is None:
+        S["t_stuck"] = now
+        return
+    if v_cmd < 0.12 or v_est > 0.06:
+        S["t_stuck"] = now
+        return
+    if now - S.get("t_stuck", now) < args.recover:
+        return
+    S["t_stuck"] = now
+    recover(now, "wedged")
+
+
+def recover(now, why):
+    """Back out ~1 m along the own trail, then plan again from there; the second time for one goal gives it up."""
+    x, y = S["pose"][:2]
+    back = next((q for q in reversed(S.get("trail_xy", ())) if math.hypot(q[0] - x, q[1] - y) > 0.9), None)
+    S["still"] = (now, x, y)
+    pr = S.get("prog")
+    if pr is not None:
+        pr["stuck"] = pr.get("stuck", 0) + 1
+        pr["t"] = now
+        if pr["stuck"] >= 2:
+            S["fail"] = (pr["g"], "%s twice on the way" % why)
+    if back is None:
+        return
+    S["recov"] = (back, now + 6.0)
+    say("%s: backing out to (%.1f, %.1f)" % (why, back[0], back[1]))
+
+
+def still_check(now):
+    """(--live) Walking with a goal but not moving (standing at a door frame, turning blocked by chair legs)."""
+    if not args.live or args.still_s <= 0 or S["pose"] is None:
+        return
+    x, y = S["pose"][:2]
+    st = S.get("still")
+    walking = now - S.get("t_walk", 0.0) < 0.5 and S["goal"] is not None and S.get("recov") is None
+    if st is None or not walking or math.hypot(x - st[1], y - st[2]) > 0.25:
+        S["still"] = (now, x, y)
+    elif now - st[0] > args.still_s:
+        recover(now, "not moving")
+
+
+def line_ok(L, x0, y0, x1, y1, z):
+    """Every 0.1 m of the segment over a traversable column near height z."""
+    n = max(int(math.hypot(x1 - x0, y1 - y0) / 0.1), 1)
+    X, Y = L.shape[0], L.shape[1]
+    for k in range(1, n + 1):
+        i, j = L.col(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n)
+        if not (0 <= i < X and 0 <= j < Y):
+            return False
+        ids = L.nid[:, i, j]
+        ids = ids[ids >= 0]
+        if not len(ids) or np.abs((L.node_zi[ids] + L.org[2] + 1) * L.zres - z).min() > 0.25:
+            return False
+    return True
+
+
 def remaining(path, pose):
     """Path length from the robot's nearest path point to the end (+ the distance to that point)."""
     xy = path[:, :2]
@@ -508,8 +595,8 @@ def progress(now):
     rem = remaining(path, pose)
     if rem < pr["best"] - 0.3:
         pr["best"], pr["t"] = rem, now
-    elif now - S.get("t_walk", 0.0) > 0.5:
-        pr["t"] = now                                                 # not walking: the clock waits
+    elif now - S.get("t_walk", 0.0) > 0.5 or S.get("recov") is not None:
+        pr["t"] = now                                                 # not walking / backing out: the clock waits
     elif now - pr["t"] > args.no_progress_s:
         S["fail"] = (pr["g"], "%.0f s walking without getting closer (%.1f m left)" % (now - pr["t"], rem))
 
@@ -523,9 +610,13 @@ def decide():
         return
     g, now = S["goal"], time.time()
     progress(now)
+    still_check(now)
     if S.get("fail"):
         S["event"] = True
     reached = g is not None and P.L is not None and P.arrived(pose, g)
+    if not reached and g is not None and args.handoff > 0 and S.get("path") is not None and len(S["path"]) and \
+            remaining(S["path"], pose) < args.handoff:
+        reached = True
     since = now - S.get("t_dec", 0.0)
     if since < args.min_decide or not (reached or S["event"] or since >= args.decide):
         return
@@ -597,14 +688,33 @@ def carrot():
     """(--live, 5 Hz) pure pursuit on the voxel path: the point --ahead m beyond the robot's nearest path point. The nav
     walks straight at it, so it stays on floor the map has seen (no 2.5D re-plan, no 'heading for the goal directly')."""
     path, pose = S.get("path"), S["pose"]
-    if pub_nav is None or path is None or pose is None or len(path) == 0 or S.get("slam_bad"):
+    if pub_nav is None or pose is None or S.get("slam_bad"):
+        return
+    rc = S.get("recov")
+    if rc is not None:
+        (bx, by), until = rc
+        if time.time() > until or math.hypot(bx - pose[0], by - pose[1]) < 0.3:
+            S["recov"], S["event"] = None, True                       # backed out: plan again from here
+        else:
+            ox, oy = to_odom(bx, by)
+            (pub_back if args.backout else pub_nav).publish(
+                pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(by - pose[1], bx - pose[0]) - S["T"][3]))
+            return
+    if path is None or len(path) == 0:
         return
     xy = path[:, :2]
     if math.hypot(xy[-1, 0] - pose[0], xy[-1, 1] - pose[1]) < 0.3:      # at the goal: the next plan comes on arrival
         return
     i = int(np.argmin(np.hypot(xy[:, 0] - pose[0], xy[:, 1] - pose[1])))
     seg = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy[i:], axis=0).T))]
-    q = xy[i + min(int(np.searchsorted(seg, args.ahead)), len(seg) - 1)]
+    k = i + min(int(np.searchsorted(seg, args.ahead)), len(seg) - 1)
+    L = P.L if P is not None else None
+    if args.carrot_los and L is not None:
+        while k > i + 1 and not line_ok(L, pose[0], pose[1], xy[k, 0], xy[k, 1], path[k, 2]):
+            k -= 1
+    while args.carrot_min > 0 and k < len(xy) - 1 and math.hypot(xy[k, 0] - pose[0], xy[k, 1] - pose[1]) < args.carrot_min:
+        k += 1
+    q = xy[k]
     ox, oy = to_odom(q[0], q[1])
     pub_nav.publish(pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(q[1] - pose[1], q[0] - pose[0]) - S["T"][3]))
 
@@ -641,6 +751,7 @@ pub_path = node.create_publisher(PathMsg, "/rudolph/voxel_path", 2)
 pub_podom = node.create_publisher(PathMsg, "/rudolph/path_odom", 2)
 pub_status = node.create_publisher(String, "/rudolph/status", 2)
 pub_nav = node.create_publisher(PoseStamped, "/goal_pose", 2) if args.live else None
+pub_back = node.create_publisher(PoseStamped, "/rudolph/backout", 2) if args.live else None
 threading.Thread(target=work, daemon=True).start()
 node.create_timer(0.25, decide)
 node.create_timer(3.0, publish_cloud)

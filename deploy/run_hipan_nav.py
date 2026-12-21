@@ -51,6 +51,10 @@ ap.add_argument("--terrain", type=int, default=1,
 # point for 3.5 min, turning on the spot as the runaway odometry swung it around. The voxel explorer sends at 5 Hz.
 ap.add_argument("--goal_timeout", type=float, default=0.0,
                 help="drop the goal (stand) when no /goal_pose came for this long [s] (0 = keep it; rviz goals come once)")
+# voxel explorer (voxel_node.py --backout 1): /rudolph/backout at 5 Hz while it wants the robot ~1 m back along its own
+# trail (wedged between chair legs, or standing at a door frame). Stepping backward needs no turn, which a wedged robot
+# cannot do; the walker was trained on vx -0.6..-0.2. The policy is bypassed while it lasts.
+ap.add_argument("--backout_v", type=float, default=0.25, help="backward speed for /rudolph/backout [m/s] (0 = ignore it)")
 ap.add_argument("--vx", type=float, nargs=2, default=[-0.5, 1.0])
 ap.add_argument("--vy", type=float, default=0.4)
 ap.add_argument("--wz", type=float, default=1.2)
@@ -178,6 +182,8 @@ if args.stairs:
     node.create_subscription(Float32MultiArray, "/hipan/local_map", lambda m: S.__setitem__("lmap", (
         time.time(), known_ahead(m.data))), 2)
 node.create_subscription(PoseStamped, "/goal_pose", on_goal, 2)
+node.create_subscription(PoseStamped, "/rudolph/backout", lambda m: S.__setitem__(
+    "back", (m.pose.position.x, m.pose.position.y, time.time())), 2)
 pub = node.create_publisher(Float32MultiArray, "/hipan/cmd" if args.live else "/hipan/cmd_shadow", 10)
 if PL is not None:
     if not hasattr(PL, "set_terrain"):                              # only the local planner needs the scans
@@ -252,6 +258,26 @@ try:
             if PL is not None:
                 PL.set_goal(None)
         low_state = int(S["dbg"][0]) if S["dbg"] is not None else -1
+        bk = S.get("back")
+        if ok and low_state == 3 and args.backout_v > 0 and bk is not None and now - bk[2] < 0.5:
+            px, py, yaw = S["odom"]
+            bx, by = bk[0] - px, bk[1] - py
+            dx, dy = np.cos(yaw) * bx + np.sin(yaw) * by, -np.sin(yaw) * bx + np.cos(yaw) * by    # body frame
+            phi = np.arctan2(-dy, -dx)                                 # the target seen from the robot's rear
+            cmd = stand.copy()
+            cmd[0] = -args.backout_v * max(0.0, np.cos(phi))
+            cmd[1] = np.clip(0.3 * dy, -0.2, 0.2)
+            cmd[2] = np.clip(0.8 * phi, -0.5, 0.5)
+            cmd = np.clip(c_prev + args.smooth * (cmd - c_prev), LO, HI).astype(np.float32)
+            pub.publish(Float32MultiArray(data=cmd.tolist()))
+            c_prev, S["carrot_f"] = cmd, None
+            pol.reset()
+            if S.get("back_log", 0.0) < now - 1.0:
+                S["back_log"] = now
+                node.get_logger().info("backing out to (%.2f, %.2f): %.2f m behind, cmd vx %.2f vy %.2f wz %.2f" % (
+                    bk[0], bk[1], np.hypot(bx, by), cmd[0], cmd[1], cmd[2]))
+            n += 1
+            continue
         if not ok or low_state != 3 or S["goal"] is None:
             S["carrot_f"] = None
             # not walking / stale input / no goal: stand still, clear the memory

@@ -88,21 +88,27 @@ class Robot:
         self.cmd = np.zeros(3)            # vx vy wz (body)
         self.est = np.zeros(2)
         self.goal, self.goal_t = None, 0.0
+        self.back = None                  # (x, y, t) from /rudolph/backout
 
     def clear(self, x, y, yaw):
         c, s = math.cos(yaw), math.sin(yaw)
+        low = False
         for d in DISCS:
             px, py = x + c * d, y + s * d
             sup = self.w.support(px, py, self.zf + 0.05, up=0.12)
             if sup is None or abs(sup - self.zf) > 0.12:
                 return False
             gap, _ = self.w.body_clear(px, py, self.zf, r=DISC_R)
-            if gap < W.GAP_STAND - 0.05:
+            if gap < W.GAP_CROUCH + 0.04:                 # the nav crouches (h 0.17) under tables / ducts
                 return False
+            low = low or gap < W.GAP_STAND - 0.05
+        self.low = low
         return True
 
     def step(self, dt):
         vx, vy, wz = self.cmd
+        if getattr(self, "low", False):                   # crouched: half speed
+            vx, vy = 0.5 * vx, 0.5 * vy
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         dx, dy = (c * vx - s * vy) * dt, (s * vx + c * vy) * dt
         ny = self.yaw + wz * dt
@@ -169,7 +175,7 @@ def main():
     pub_dep = node.create_publisher(PointCloud2, "/rudolph/depth_body", 5)
     pub_dbg = node.create_publisher(Float32MultiArray, "/hipan/debug", 20)
     pub_path = node.create_publisher(PathMsg, "/pgo/path", 2)
-    ev = dict(goals=0, jumps=0, gave_up=0, bump=0, nothing=0, slam=0, status=[])
+    ev = dict(near=0, n_carrot=0, goals=0, jumps=0, gave_up=0, bump=0, nothing=0, slam=0, status=[])
 
     def on_goal(m):
         g = (m.pose.position.x, m.pose.position.y)
@@ -177,6 +183,9 @@ def main():
             ev["jumps"] += 1
         if rob.goal is None or math.hypot(g[0] - rob.goal[0], g[1] - rob.goal[1]) > 0.05:
             ev["goals"] += 1
+        dg = math.hypot(g[0] - rob.x, g[1] - rob.y)
+        ev["near"] += dg < 0.4                    # carrots the nav would take as 'arrived' (< 0.25) or nearly
+        ev["n_carrot"] += 1
         rob.goal, rob.goal_t = g, time.time()
 
     def on_status(m):
@@ -187,6 +196,8 @@ def main():
                 ev[key] += 1
 
     node.create_subscription(PoseStamped, "/goal_pose", on_goal, 10)
+    node.create_subscription(PoseStamped, "/rudolph/backout", lambda m: setattr(
+        rob, "back", (m.pose.position.x, m.pose.position.y, time.time())), 10)
     node.create_subscription(String, "/rudolph/status", on_status, 20)
 
     def cloud(pts, stamp):
@@ -216,7 +227,8 @@ def main():
     cells = w.walk_cells[w.start_floor]
     seen = np.zeros(len(cells), bool)
     kf = []
-    stats = dict(walked=0.0, stuck=0.0, spin=0.0, idle=0.0)
+    stats = dict(walked=0.0, stuck=0.0, spin=0.0, idle=0.0, spin_aim=0.0, spin_block=0.0, spin_back=0.0)
+    why = "aim"
     dt = 0.02
     T0 = time.time()
     nxt = dict(odo=0.0, scan=0.5, dep=0.6, dbg=0.0, cov=1.0, kf=0.0)
@@ -238,6 +250,7 @@ def main():
             g = rob.goal
             if g is not None and (now - rob.goal_t > args.goal_timeout or math.hypot(g[0] - rob.x, g[1] - rob.y) < 0.25):
                 rob.goal = g = None
+            why = "aim"
             if g is None:
                 want = np.zeros(3)
                 stats["idle"] += step
@@ -245,19 +258,37 @@ def main():
                 e = math.remainder(math.atan2(g[1] - rob.y, g[0] - rob.x) - rob.yaw, 2 * math.pi)
                 wz = float(np.clip(1.5 * e, -0.8, 0.8))
                 vx = args.vmax * max(0.0, math.cos(e)) ** 3 * min(1.0, math.hypot(g[0] - rob.x, g[1] - rob.y) / 0.5 + 0.3)
-                # depth avoidance: rays at body height in +-30 deg
-                o = rob.base() + rob.R() @ CAM_IN_BASE
-                a = np.radians(np.linspace(-30, 30, 7)) + rob.yaw
-                d = np.stack([np.cos(a), np.sin(a), np.zeros(7)], 1)
+                # depth avoidance: a body-wide lane straight ahead (three rays from the base, 0.2 m apart) sets the
+                # speed, so it walks through a doorway it is lined up with; a +-30 deg fan from the camera steers
+                # away when the lane is blocked
                 op, sc_o, _, _ = lidar.scenes(w)
-                th, _, _ = lidar._first_hit(sc_o, o - np.array([0, 0, 0.12]), d, 1.5)
-                th = np.minimum(th, 1.5)
-                near = float(np.min(th))
-                if near < 0.6:
-                    vx = min(vx, max(0.0, (near - 0.35) * 1.0))
+                c, s_ = math.cos(rob.yaw), math.sin(rob.yaw)
+                fwd, lat = np.array([c, s_, 0.0]), np.array([-s_, c, 0.0])
+                ob = rob.base() + np.array([0, 0, CAM_IN_BASE[2] - 0.12])
+                tl, _, _ = lidar._first_hit(sc_o, np.stack([ob + k * lat for k in (-0.2, 0.0, 0.2)]),
+                                            np.tile(fwd, (3, 1)), 1.5)
+                lane = float(np.min(np.minimum(tl, 1.5))) - 0.41          # body front 0.41 m ahead of the base
+                if lane < 0.45:
+                    vx = min(vx, max(0.0, (lane - 0.12) * 1.5))
+                if lane < 0.3:
+                    why = "block"
+                    o = rob.base() + rob.R() @ CAM_IN_BASE
+                    a = np.radians(np.linspace(-30, 30, 7)) + rob.yaw
+                    d = np.stack([np.cos(a), np.sin(a), np.zeros(7)], 1)
+                    th, _, _ = lidar._first_hit(sc_o, o - np.array([0, 0, 0.12]), d, 1.5)
+                    th = np.minimum(th, 1.5)
                     side = float(np.mean(th[4:]) - np.mean(th[:3]))       # left free - right free
                     wz = float(np.clip(wz + 0.6 * np.sign(side), -0.8, 0.8))
                 want = np.array([vx, 0.0, wz])
+            if rob.back is not None and now - rob.back[2] < 0.5:      # the node's back-out: step back along the trail
+                bx, by = rob.back[0] - rob.x, rob.back[1] - rob.y
+                c, s_ = math.cos(rob.yaw), math.sin(rob.yaw)
+                dx, dy = c * bx + s_ * by, -s_ * bx + c * by
+                phi = math.atan2(-dy, -dx)
+                want = np.array([-0.25 * max(0.0, math.cos(phi)), float(np.clip(0.3 * dy, -0.2, 0.2)),
+                                 float(np.clip(0.8 * phi, -0.5, 0.5))])
+                stats["idle"] -= step if g is None else 0.0
+                why = "back"
             rob.cmd = rob.cmd + 0.6 * (want - rob.cmd)
             x0, y0 = rob.x, rob.y
             rob.step(step)
@@ -271,6 +302,7 @@ def main():
                 still_t = 0.0
             if abs(rob.cmd[2]) > 0.3 and sp < 0.1:
                 stats["spin"] += step
+                stats["spin_" + why] += step
             stamp = node.get_clock().now().to_msg()
             # ---- sensors
             if t >= nxt["dbg"]:
