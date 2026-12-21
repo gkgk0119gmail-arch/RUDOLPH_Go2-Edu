@@ -14,8 +14,8 @@ out: /rudolph/terrain      OccupancyGrid of the robot's floor, 0.2 m, terrain_no
      /rudolph/voxel_cloud  x y z intensity = 10 occupied, 11 glass, else support class (voxel_map.CLASS_NAMES)
      /rudolph/voxel_path, /rudolph/goal, /rudolph/status
      /rudolph/path_odom    the path in the odometry frame with floor heights (run_hipan_nav.py --stairs)
-     /goal_pose            (--live) a point --ahead m along the voxel path, odometry frame: the nav never has to plan
-                           across unknown space itself
+     /goal_pose            (--live) 5 Hz, the point --ahead (1) m along the voxel path ahead of the robot, odometry
+                           frame. Run run_hipan_nav.py WITHOUT --planner: it walks straight at that point
 Heights: scans are levelled by the IMU as in terrain_node.py, but z is kept (floors!): FAST-LIO z + VerticalLock.
 """
 import os
@@ -53,7 +53,9 @@ ap.add_argument("--min_decide", type=float, default=0.75,   # NX 2026-12-21: rob
                 help="at least this long between two layers, also on arrival / bump / clue [s]")  # 62 %% of the time, 1.2 scans/s
 ap.add_argument("--start_floor", type=int, default=1, help="floor number where the robot starts ('3층' needs it)")
 ap.add_argument("--n_unclued", type=int, default=1)
-ap.add_argument("--ahead", type=float, default=3.0)
+ap.add_argument("--ahead", type=float, default=1.0,   # 3 m cut corners into walls when the 2.5D nav planner failed (12-21)
+                help="(--live) /goal_pose = the point this far along the voxel path ahead of the robot, sent at 5 Hz; "
+                     "run the nav WITHOUT its own planner (panel: 경로 계획 off)")
 ap.add_argument("--min_scans", type=int, default=3)
 ap.add_argument("--i_spike", type=float, default=150.0, help="glass spike intensity: calibrate on the real XT16")
 ap.add_argument("--no_glass", action="store_true")
@@ -112,9 +114,15 @@ def say(s):
 def on_odom(m):
     p = m.pose.pose.position
     with lock:
-        odoms[stamp(m)] = (quat_R(m.pose.pose.orientation), np.array([p.x, p.y, p.z]))
+        R = quat_R(m.pose.pose.orientation)
+        odoms[stamp(m)] = (R, np.array([p.x, p.y, p.z]))
         while len(odoms) > 60:
             odoms.popitem(last=False)
+        # x, y, yaw at the odometry rate, z (floor) from the last mapped scan: arrival must not wait for the map
+        # (NX 12-21 14:08: scans stalled 2 min -> pose frozen -> 'not there yet' -> the same goal 30 times)
+        if S["pose"] is not None:
+            b = to_map((p.x, p.y, p.z))
+            S["pose"] = (float(b[0]), float(b[1]), S["pose"][2], math.atan2(R[1, 0], R[0, 0]) + S["T"][3])
 
 
 def on_scan(m):
@@ -157,7 +165,8 @@ def reset_map():
         odoms.clear()
         scans.clear()
         dbgs.clear()
-        S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0)
+        S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
+                 want=None)
     say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
 
 
@@ -211,6 +220,11 @@ def lookups():
 def work():
     global P
     while rclpy.ok():
+        if S.get("reset"):
+            reset_map()
+        if S.get("want") is not None:
+            r, S["want"] = S["want"], None
+            plan_step(r)
         if not scans:
             time.sleep(0.01)
             continue
@@ -352,19 +366,24 @@ def terrain_msg():
 
 
 def decide():
-    """Every tick: maybe a new layer and goal."""
-    if S.get("reset"):
-        reset_map()
-        return
+    """Every tick: is a new layer and goal due? The work thread computes it between two scans. With the plan in this
+    (executor) thread the two threads fought over the GIL and the scan thread got ~0 scans/s for minutes (NX 12-21)."""
     lookups()
     pose = S["pose"]
-    if P is None or pose is None:
+    if P is None or pose is None or S.get("reset") or S.get("want") is not None:
         return
     g, now = S["goal"], time.time()
     reached = g is not None and P.L is not None and P.arrived(pose, g)
     since = now - S.get("t_dec", 0.0)
     if since < args.min_decide or not (reached or S["event"] or since >= args.decide):
         return
+    S["want"] = reached
+
+
+def plan_step(reached):
+    """New layer + goal (work thread)."""
+    pose, g = S["pose"], S["goal"]
+    now = time.time()
     S["t_dec"], S["event"], t0 = now, False, time.time()
     with lock:
         P.b.t = now
@@ -380,6 +399,7 @@ def decide():
         ter = terrain_msg()
     pub_ter.publish(ter)
     S["goal"] = None if goal is None else tuple(goal)
+    S["path"] = None if goal is None else np.asarray(path, float)
     if goal is None:
         if now - S.get("t_hb", 0.0) > 10.0:            # the 'scans ...' line below only comes with a goal
             S["t_hb"] = now
@@ -403,16 +423,27 @@ def decide():
         ox, oy = to_odom(p[0], p[1])
         po.poses.append(pose_msg(args.odom_frame, ox, oy, float(p[2]) - S["T"][2], 0.0))
     pub_podom.publish(po)
-    if pub_nav is not None:
-        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path[:, :2], axis=0).T))] if len(path) > 1 else np.zeros(1)
-        q = path[min(int(np.searchsorted(s, args.ahead)), len(path) - 1)]
-        ox, oy = to_odom(q[0], q[1])
-        pub_nav.publish(pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(q[1] - pose[1], q[0] - pose[0]) - S["T"][3]))
     S["n_dec"] = S.get("n_dec", 0) + 1
     if S["n_dec"] % 5 == 1:
         log.info("scans %d, blocks %d, nodes %d, floors %s, panes %d, layer %.0f ms, goal %.0f ms" % (
             S["n"], M.n, P.L.N, sorted(P.b.levels.z), len(DET.panes) if DET else 0, (t1 - t0) * 1e3,
             (time.time() - t1) * 1e3))
+
+
+def carrot():
+    """(--live, 5 Hz) pure pursuit on the voxel path: the point --ahead m beyond the robot's nearest path point. The nav
+    walks straight at it, so it stays on floor the map has seen (no 2.5D re-plan, no 'heading for the goal directly')."""
+    path, pose = S.get("path"), S["pose"]
+    if pub_nav is None or path is None or pose is None or len(path) == 0:
+        return
+    xy = path[:, :2]
+    if math.hypot(xy[-1, 0] - pose[0], xy[-1, 1] - pose[1]) < 0.3:      # at the goal: the next plan comes on arrival
+        return
+    i = int(np.argmin(np.hypot(xy[:, 0] - pose[0], xy[:, 1] - pose[1])))
+    seg = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy[i:], axis=0).T))]
+    q = xy[i + min(int(np.searchsorted(seg, args.ahead)), len(seg) - 1)]
+    ox, oy = to_odom(q[0], q[1])
+    pub_nav.publish(pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(q[1] - pose[1], q[0] - pose[0]) - S["T"][3]))
 
 
 def publish_cloud():
@@ -443,6 +474,7 @@ pub_nav = node.create_publisher(PoseStamped, "/goal_pose", 2) if args.live else 
 threading.Thread(target=work, daemon=True).start()
 node.create_timer(0.25, decide)
 node.create_timer(3.0, publish_cloud)
+node.create_timer(0.2, carrot)
 log.info("RUDOLPH voxel exploration %s, start floor %d" % ("LIVE -> /goal_pose" if args.live else "SHADOW", args.start_floor))
 try:
     rclpy.spin(node)
