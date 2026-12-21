@@ -309,11 +309,12 @@ def test_given_up_goal_and_goals_behind_it_are_skipped():
     assert g2 is not None and math.hypot(g2[0] - g1[0], g2[1] - g1[1]) >= P.fail_r
     far = np.hypot(path[:, 0] - pose[0], path[:, 1] - pose[1]) > 1.2
     assert (np.hypot(path[far, 0] - g1[0], path[far, 1] - g1[1]) >= 0.6 * P.fail_r).all()
-    assert P.give_up(g1, 2.0) == 2 * P.fail_s                       # same place again: twice as long
-    assert P.forgive() == 2 and P.failed == []                        # nothing reachable: try them again
+    assert P.forgive() == 1 and P.failed == []                        # nothing reachable: try it again
     g3, _ = P.next_goal(pose, 3.0)
     assert g3 is not None
-    assert P.give_up(g1, 4.0) == 4 * P.fail_s                         # the history stays: next time longer still
+    P.dead_after = 3
+    assert P.give_up(g1, 4.0) == 2 * P.fail_s                       # same place again: twice as long
+    assert math.isinf(P.give_up(g1, 6.0))                             # the history stays: dead_after-th time = never again
 
 
 def test_goal_is_held_while_the_robot_walks_to_it():
@@ -366,3 +367,22 @@ def test_room_explored_then_done_and_path_home():
     assert g is None, (g, P.info)
     g, path = P.path_to((9.0, 3.0, 0.0, math.pi), (1.0, 3.0, 0.0))
     assert g is not None and math.hypot(g[0] - 1.0, g[1] - 3.0) < 0.5 and len(path) > 10
+
+
+def test_goal_given_up_twice_is_never_chosen_again():
+    w = box_world(ROOM, [0] * 5)
+    m = drive(w, np.arange(2, 6, 0.3))
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    pose = (2.0, 3.0, 0.0, 0.0)
+    P.update_map(m, pose)
+    g, _ = P.next_goal(pose, 0.0)
+    assert g is not None
+    t = 0.0
+    for k in range(2):                                               # given up there twice, forgiven in between
+        dur = P.give_up(tuple(g), t)
+        assert math.isinf(dur) == (k == 1)
+        P.forgive()
+        t += 1.0
+    assert P.dead and not P.failed
+    g2, _ = P.next_goal(pose, t)
+    assert g2 is None or np.hypot(g2[0] - g[0], g2[1] - g[1]) >= P.fail_r

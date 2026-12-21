@@ -60,6 +60,9 @@ class VoxelPlanner:
         self.cluster_m, self.max_clusters, self.t0, self.stuck_s, self.arrive = cluster_m, max_clusters, t0, stuck_s, arrive
         self.layer_kw, self.keep, self.keep_clue, self.hold_r = layer_kw or {}, keep, keep_clue, hold_r
         self.fail_s, self.fail_r, self.failed, self.failed_at = fail_s, fail_r, [], []
+        # a goal given up dead_after times at the same place (one retry) is never chosen again, forgive() or not (12-22 basement-map
+        # sim: a gap the body did not fit through was retried every few minutes, back and forth along the corridor)
+        self.dead, self.dead_after = [], 2
         self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
         self.gave_up = []
         self.info = {}
@@ -168,6 +171,20 @@ class VoxelPlanner:
         seen[ii[vis], jj[vis]] = True
         seen[i0, j0] = True
         b.look(f, seen)
+        # where the robot has been (pend_r all round, no ray test): unseen-body floor there will not resolve by coming back
+        vis = getattr(self, "visited", None)
+        if vis is None or vis.shape != b.known.shape:
+            v = np.zeros(b.known.shape, bool)
+            if vis is not None:
+                v[:min(len(vis), len(v))] = vis[:min(len(vis), len(v))]
+            vis = self.visited = v
+        rp = getattr(self, "pend_r", 1.5) / CELL
+        k = int(math.ceil(rp))
+        di, dj = np.mgrid[-k:k + 1, -k:k + 1]
+        m = di ** 2 + dj ** 2 <= rp ** 2
+        ii, jj = i0 + di[m], j0 + dj[m]
+        ok = (ii >= 0) & (ii < b.n) & (jj >= 0) & (jj < b.n)
+        vis[f, ii[ok], jj[ok]] = True
         return seen
 
     # -- goals ----------------------------------------------------------------------------------------------------
@@ -178,8 +195,13 @@ class VoxelPlanner:
 
         b, L = self.b, self.L
         open_ = (b.known != OCC) & ~b.searched
-        if getattr(self, "pend_open", True) and getattr(self, "pend", None) is not None:
-            open_ |= self.pend
+        po = int(getattr(self, "pend_open", 2))
+        if po and getattr(self, "pend", None) is not None:
+            # 2: only where the robot has not been within pend_r: unseen-body floor along walls and under clutter stays
+            # unseen from close by too, and as an endless frontier it sent the robot up and down the corridor (12-22
+            # basement-map sim, 400 m walked at 0.78 coverage)
+            vis = getattr(self, "visited", None)
+            open_ |= self.pend & ~vis if po == 2 and vis is not None and vis.shape == self.pend.shape else self.pend
         r = np.flatnonzero(np.isfinite(d))
         p = L.node_xyz(r)
         nf = b.fidx(p[:, 2])
@@ -289,6 +311,8 @@ class VoxelPlanner:
         self.failed = [(q, u) for q, u in self.failed if u > t]
         if self.failed:
             skip |= self._through_failed(c["node"], s, pred, d, pose)
+        for q in self.dead:
+            skip |= np.linalg.norm(c["xyz"][:, :2] - np.asarray(q[:2])[None], axis=1) < self.fail_r
         # pooled clues: goals on the way to that floor (off every floor height, in the right direction)
         here = int(b.levels.floor_of(pose[2]))
         for w, p, tf in b.pools():
@@ -422,11 +446,14 @@ class VoxelPlanner:
     def give_up(self, goal, t):
         """Walking brought the robot no closer (clutter the map calls open: chair legs, a gap too narrow for the body):
         skip goals within fail_r of it and goals whose path runs through there for fail_s, twice as long every time it
-        happens at the same place (at most 8x). -> seconds"""
+        happens at the same place (at most 8x); the dead_after-th time there: never again (inf). -> seconds"""
         k = sum(np.linalg.norm(np.subtract(goal[:2], q[:2])) < self.fail_r for q in self.failed_at)
         self.failed_at.append(tuple(goal))
         dur = self.fail_s * 2 ** min(k, 3)
         self.failed.append((tuple(goal), t + dur))
+        if self.dead_after and k + 1 >= self.dead_after:
+            self.dead.append(tuple(goal))
+            dur = math.inf
         if self.goal is not None and np.linalg.norm(np.subtract(self.goal[:2], goal[:2])) < self.fail_r:
             self.goal, self.path = None, []
         return dur

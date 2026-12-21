@@ -120,8 +120,9 @@ ap.add_argument("--drop_band", type=float, nargs=2, default=(-0.45, -0.20),
 ap.add_argument("--gain_r", type=float, default=4.0, help="a goal's gain = open cells within this [m] (0 = unlimited, old)")
 ap.add_argument("--min_gain", type=int, default=3, help="goal clusters owning fewer open cells are done (0 = old)")
 ap.add_argument("--look_r360", type=float, default=1.5, help="searched all round within this [m] (0 = camera only, old)")
-ap.add_argument("--pend_open", type=int, default=1, help="floor whose body volume is unseen stays a frontier (0 = old)")
+ap.add_argument("--pend_open", type=int, default=2, help="floor whose body volume is unseen stays a frontier: 2 = only where the robot has not been within 1.5 m, 1 = everywhere (endless frontier along walls), 0 = never (old)")
 ap.add_argument("--clear_bumps", type=int, default=1, help="(--live) forget bump walls once before saying exploration is complete")
+ap.add_argument("--dead_after", type=int, default=2, help="(--live) a goal given up this often at one place is never tried again (0 = always retried)")
 ap.add_argument("--grid_m", type=float, default=160.0,
                 help="side of the planner's 2D map, centred on the start [m] (was 80: the 12-21 basement corridor is 58 m long, the robot turned back 40 m out where the map ended)")
 ap.add_argument("--home", type=int, default=1,
@@ -450,7 +451,8 @@ def work():
                 S["home"] = pose[:3]
                 P.drop_band = tuple(args.drop_band)
                 P.gain_r, P.min_gain, P.look_r360 = args.gain_r or None, args.min_gain, args.look_r360
-                P.pend_open = bool(args.pend_open)
+                P.pend_open = int(args.pend_open)
+                P.dead_after = args.dead_after
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
@@ -734,8 +736,12 @@ def plan_step(reached):
         if f is not None:
             dur = P.give_up(f[0], now)
             S["prog"] = None
-            say("gave up the goal (%.1f, %.1f): %s; skipping it and whatever lies behind it for %.0f s" % (
-                f[0][0], f[0][1], f[1], dur))
+            if math.isinf(dur):
+                say("gave up the goal (%.1f, %.1f): %s; %d times there now: never going back to it" % (
+                    f[0][0], f[0][1], f[1], P.dead_after))
+            else:
+                say("gave up the goal (%.1f, %.1f): %s; skipping it and whatever lies behind it for %.0f s" % (
+                    f[0][0], f[0][1], f[1], dur))
         t1 = time.time()
         goal, path = P.next_goal(pose, now)
         if goal is not None and reached and np.linalg.norm(np.subtract(goal, g)) < 0.6:
