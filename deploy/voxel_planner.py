@@ -55,10 +55,10 @@ def tour_dp(start, T, w):
 
 class VoxelPlanner:
     def __init__(self, belief, a=1.0, turn_s=6.0, band_s=20.0, cluster_m=2.0, max_clusters=9, t0=10.0, stuck_s=30.0,
-                 arrive=0.5, keep=0.6, hold_r=1.5, fail_s=180.0, fail_r=1.5, layer_kw=None):
+                 arrive=0.5, keep=0.6, keep_clue=0.85, hold_r=1.5, fail_s=180.0, fail_r=1.5, layer_kw=None):
         self.b, self.a, self.turn_s, self.band_s = belief, a, turn_s, band_s
         self.cluster_m, self.max_clusters, self.t0, self.stuck_s, self.arrive = cluster_m, max_clusters, t0, stuck_s, arrive
-        self.layer_kw, self.keep, self.hold_r = layer_kw or {}, keep, hold_r
+        self.layer_kw, self.keep, self.keep_clue, self.hold_r = layer_kw or {}, keep, keep_clue, hold_r
         self.fail_s, self.fail_r, self.failed, self.failed_at = fail_s, fail_r, [], []
         self.L, self.seen_floor, self.exclude, self.goal, self.path = None, None, [], None, []
         self.gave_up = []
@@ -306,7 +306,10 @@ class VoxelPlanner:
                     only = np.full(len(reps), 1e6)
                     only[k] = start[k]
                     s2, c2 = tour_dp(only, T, w)
-                    if s2[0] == k and cost > self.keep * c2:
+                    # plain exploration: switch only for a 40 % better tour (12-21: robot turned back every few s).
+                    # With clues the stronger hold found fewer people upstairs in the sim (multi 0.97 -> 0.84): 0.85
+                    keep = self.keep_clue if b.clues else self.keep
+                    if s2[0] == k and cost > keep * c2:
                         seq, cost = s2, c2
         else:
             seq, cost = [0], 0.0
