@@ -49,6 +49,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--live", action="store_true")
 ap.add_argument("--scan_hz", type=float, default=5.0)
 ap.add_argument("--decide", type=float, default=2.0, help="new layer + goal every [s]")
+ap.add_argument("--min_decide", type=float, default=0.75,   # NX 2026-12-21: robot at its goal -> a layer every 0.25 s,
+                help="at least this long between two layers, also on arrival / bump / clue [s]")  # 62 %% of the time, 1.2 scans/s
 ap.add_argument("--start_floor", type=int, default=1, help="floor number where the robot starts ('3층' needs it)")
 ap.add_argument("--n_unclued", type=int, default=1)
 ap.add_argument("--ahead", type=float, default=3.0)
@@ -336,7 +338,8 @@ def decide():
         return
     g, now = S["goal"], time.time()
     reached = g is not None and P.L is not None and P.arrived(pose, g)
-    if not (reached or S["event"] or now - S.get("t_dec", 0.0) >= args.decide):
+    since = now - S.get("t_dec", 0.0)
+    if since < args.min_decide or not (reached or S["event"] or since >= args.decide):
         return
     S["t_dec"], S["event"], t0 = now, False, time.time()
     with lock:
