@@ -120,6 +120,10 @@ ap.add_argument("--drop_band", type=float, nargs=2, default=(-0.45, -0.20),
 ap.add_argument("--gain_r", type=float, default=4.0, help="a goal's gain = open cells within this [m] (0 = unlimited, old)")
 ap.add_argument("--min_gain", type=int, default=3, help="goal clusters owning fewer open cells are done (0 = old)")
 ap.add_argument("--look_r360", type=float, default=1.5, help="searched all round within this [m] (0 = camera only, old)")
+ap.add_argument("--pend_open", type=int, default=1, help="floor whose body volume is unseen stays a frontier (0 = old)")
+ap.add_argument("--clear_bumps", type=int, default=1, help="(--live) forget bump walls once before saying exploration is complete")
+ap.add_argument("--grid_m", type=float, default=160.0,
+                help="side of the planner's 2D map, centred on the start [m] (was 80: the 12-21 basement corridor is 58 m long, the robot turned back 40 m out where the map ended)")
 ap.add_argument("--home", type=int, default=1,
                 help="exploration done (nothing left worth a trip, no given-up goal pending): walk back to the start")
 ap.add_argument("--z_mode", choices=("flat", "slam"), default="flat",
@@ -437,7 +441,8 @@ def work():
             else:
                 DET.process(M, pts, inten, ring.astype(np.int64), az, np.zeros(len(pts), int), org, zf, kf, kp)
             if P is None:
-                P = VoxelPlanner(Belief3D(pose[:2], zf, args.start_floor, n_unclued=args.n_unclued), arrive=args.arrive,
+                P = VoxelPlanner(Belief3D(pose[:2], zf, args.start_floor, size_m=args.grid_m, n_unclued=args.n_unclued),
+                                 arrive=args.arrive,
                                  layer_kw=dict(h_up=args.h_up, h_down=args.h_up, max_slope_deg=args.max_slope,
                                                boundary_w=args.boundary_w, boundary_l=args.boundary_l,
                                                v_creep=args.creep_v if args.creep_v > 0 else None))
@@ -445,6 +450,7 @@ def work():
                 S["home"] = pose[:3]
                 P.drop_band = tuple(args.drop_band)
                 P.gain_r, P.min_gain, P.look_r360 = args.gain_r or None, args.min_gain, args.look_r360
+                P.pend_open = bool(args.pend_open)
             elif P.L is not None:
                 P.look(pose)
             S["pose"] = pose
@@ -747,6 +753,16 @@ def plan_step(reached):
                 getattr(P, "info", {}).get("why", "?"), S["n"], S.get("n_depth", 0), M.n,
                 P.L.N if P.L is not None else 0, (t1 - t0) * 1e3))
         S["none_t"] = S["none_t"] or now
+        if now - S["none_t"] > 5.0 and not S["done"] and args.live and args.clear_bumps:
+            with lock:
+                nb = M.clear_bumps()
+            if nb:
+                # bump walls are permanent: a person in the way or a moved chair sealed a pocket around the robot and it
+                # said 'exploration complete' with most of the corridor unwalked (12-22 basement-map sim)
+                S["none_t"], S["event"] = None, True
+                say("nothing reachable: forgetting the bump walls in %d blocks (a person or a moved thing may have "
+                    "closed the way) and looking again" % nb)
+                return
         if now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
             say("exploration complete: nothing reachable left unsearched")

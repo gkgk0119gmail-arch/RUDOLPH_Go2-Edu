@@ -178,6 +178,8 @@ def main():
                          "(the return lies below the floor, mirror image) or are lost; 0 = matte")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--chairs", type=int, default=8)
+    ap.add_argument("--pcd", default="", help="a real saved map stem (.pcd + _poses.txt) instead of a box world")
+    ap.add_argument("--pcd_clear", type=float, default=0.5, help="map obstacles cleared within this of the walked path [m]")
     ap.add_argument("--time", type=float, default=240.0)
     ap.add_argument("--domain", type=int, default=91)
     ap.add_argument("--node_args", default="")
@@ -189,9 +191,14 @@ def main():
 
     os.environ["ROS_DOMAIN_ID"] = str(args.domain)
     os.environ["ROS_LOCALHOST_ONLY"] = "1"
-    w = W.make_world(args.kind, args.seed, n_victims=0)
     rng = np.random.default_rng(args.seed + 1000)
-    add_chairs(w, args.chairs, rng)
+    if args.pcd:
+        from voxel3d.pcd_world import pcd_world
+        w = pcd_world(args.pcd, clear_r=args.pcd_clear)
+        args.kind = "pcd:" + Path(args.pcd).name
+    else:
+        w = W.make_world(args.kind, args.seed, n_victims=0)
+        add_chairs(w, args.chairs, rng)
     rob = Robot(w)
 
     import rclpy
@@ -257,7 +264,8 @@ def main():
 
     env = dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2")
     logf = open(args.log, "w") if args.log else subprocess.DEVNULL
-    proc = subprocess.Popen([sys.executable, str(DEPLOY / "voxel_node.py"), "--live", "--depth_replay"] +
+    node_py = os.environ.get("VOXEL_NODE_PY", str(DEPLOY / "voxel_node.py"))   # e.g. a wrapper that snapshots the planner
+    proc = subprocess.Popen([sys.executable, node_py, "--live", "--depth_replay"] +
                             args.node_args.split(), cwd=str(DEPLOY), env=env, stdout=logf, stderr=subprocess.STDOUT)
     drays = depth_rays()
     cells = w.walk_cells[w.start_floor]

@@ -315,6 +315,23 @@ class VoxelMap:
         self._store(kf, kf_pose, "bump", v, w)
         return v
 
+    def clear_bumps(self):
+        """Forget every bump wall (also in the loop-closure store). Exploration looked done, but a bump wall may be what
+        closed the way: a person who stood in the corridor, a chair that was moved, a push the walker felt on a slope.
+        -> number of blocks that had one"""
+        if self.n == 0:
+            return 0
+        s = np.flatnonzero(self.bump[:self.n].reshape(self.n, -1).any(1))
+        if len(s) == 0:
+            return 0
+        self.bump[s] = 0
+        for e in self.kf.values():
+            e["pend"]["bump"] = []
+            e["keys"].pop("bump", None)
+            e["cnt"].pop("bump", None)
+        self.dirty.update(s.tolist())
+        return len(s)
+
     def add_pose(self, x, y, z_feet):
         """Where the feet were: forced support (and an empty body volume) under the trail."""
         if not self.trail or math.hypot(x - self.trail[-1][0], y - self.trail[-1][1]) > 0.1 or \

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from voxel_map import BLOCK, GLASS, Layer, multi_source  # noqa: F401
+from voxel_map import BLOCK, GLASS, PENDING, Layer, multi_source  # noqa: F401
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sim"))
 from clue.belief3d import Belief3D  # noqa: E402
@@ -86,6 +86,7 @@ class VoxelPlanner:
         i0, i1, j0, j1 = max(0, -oi), min(X, n - oi), max(0, -oj), min(Y, n - oj)
         known = np.full((F, n, n), UNK, np.int8)
         sup = np.zeros((F, n, n), bool)
+        pend = np.zeros((F, n, n), bool)
         glass = np.zeros((F, n, n), bool)
         zt = (L.zi + L.org[2] + 1) * L.zres
         val = L.zi >= 0
@@ -107,6 +108,7 @@ class VoxelPlanner:
             z = np.full((X, Y), b.levels.z[num])
             s = np.zeros((X, Y), bool)
             trav = np.zeros((X, Y), bool)
+            pd = np.zeros((X, Y), bool)
             near = np.full((X, Y), np.inf)                           # local floor height: nearest support to the floor
             for l in range(L.zi.shape[0]):
                 m = (fl[l] == f) & ((np.abs(zt[l] - b.levels.z[num]) < near) | (L.nid[l] >= 0)) & ~(trav & (L.nid[l] < 0))
@@ -114,6 +116,7 @@ class VoxelPlanner:
                 m &= (np.abs(zt[l] - b.levels.z[num]) < 0.35) | (L.nid[l] >= 0)
                 z[m], near[m], s[m] = zt[l][m], np.abs(zt[l] - b.levels.z[num])[m], True
                 trav |= m & (L.nid[l] >= 0)
+                pd |= m & (L.cls[l] == PENDING)
             wall = count(ch, z, 0.25, 0.60) > 0
             gl = count(cg, z, 0.25, 0.60) > 0
             # a drop is free space well under the floor: grazing beams over a glossy floor that returns nothing far out
@@ -125,8 +128,12 @@ class VoxelPlanner:
             known[f][self.win] = k[loc]
             sup[f][self.win] = (s & ~wall)[loc]
             glass[f][self.win] = gl[loc]
+            pend[f][self.win] = (pd & ~trav & ~wall & ~gl & ~drop)[loc]
         b.known = known
-        self.sup, self.glassm = sup, glass
+        # floor whose body volume nobody has seen yet (PENDING): open for exploration even where the camera looked over
+        # it (12-22 basement-map sim: the camera 'searched' 4 m of corridor the graph could not enter yet, the frontier
+        # nodes touched no open cell -> 'exploration complete' with 3/4 of the corridor never walked)
+        self.sup, self.glassm, self.pend = sup, glass, pend
         b._wkey = None
 
     def _standing(self, vmap, pose):
@@ -171,6 +178,8 @@ class VoxelPlanner:
 
         b, L = self.b, self.L
         open_ = (b.known != OCC) & ~b.searched
+        if getattr(self, "pend_open", True) and getattr(self, "pend", None) is not None:
+            open_ |= self.pend
         r = np.flatnonzero(np.isfinite(d))
         p = L.node_xyz(r)
         nf = b.fidx(p[:, 2])

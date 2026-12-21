@@ -113,6 +113,10 @@ def test_bump_detector_and_mark():
     i, j = m.layer().col(4.5, 3)
     assert m.layer().occ[i, j].sum() >= 8
 
+    assert m.clear_bumps() > 0 and m.clear_bumps() == 0                # forgotten (exploration looked done)
+    assert m.layer().occ[i, j].sum() < 8
+    assert reach(m.layer(), 4, 3, 0)[:, 0].max() > 8                   # the way is open again
+
 
 def test_loop_closure_rebuild():
     w = box_world(ROOM, [0] * 5)
