@@ -1,12 +1,12 @@
 #!/bin/bash
-# nav v3 (12-21): nav teacher v2 fine-tuned on the v13c walker (v3 worlds: chairs, poles, narrow doors; half the episodes
+# nav v3 (12-21): nav teacher v2 fine-tuned on the v14c walker (v3 worlds: chairs, poles, narrow doors; half the episodes
 # with an explorer-like 0.8-1.5 m carrot at 5 Hz) -> depth student v3 by DAgger from student v2 (D435i holes + the deploy
-# hole fill, 70 % carrot episodes) -> evals of student v2 vs v3 on the SAME low v13c.
+# hole fill, 70 % carrot episodes) -> evals of student v2 vs v3 on the SAME low v14c.
 # Shared GPU: a guard stops THIS queue's python when the card passes MAXMIB (below the walker queues' 31200, so ours goes
 # first); a stopped stage restarts from its last checkpoint with fewer envs.
 cd "$(dirname "$0")/.."; unset PYTHONPATH; export OMNI_KIT_ACCEPT_EULA=YES PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 PY=${PY:-$HOME/miniconda3/envs/isaac/bin/python}; MAXMIB=${MAXMIB:-30000}; R=results/hipan_nav/v3; mkdir -p logs $R
-LOW=weights/go2_hipan_low_student_v13c.pt
+LOW=${LOW:-weights/go2_hipan_low_student_v14c.pt}   # 12-21 evening: v14c became the robot's main walker (was v13c)
 T0=logs/rsl_rl/hipan_nav/2026-11-26_13-27-15_teacher_v2_upright/model_4998.pt
 S2=weights/go2_hipan_nav_student_v2.pt; S3=weights/go2_hipan_nav_student_v3.pt
 TITERS=${TITERS:-1000}; TENVS=${TENVS:-1024}; DITERS=${DITERS:-2000}; DENVS=${DENVS:-256}
@@ -53,7 +53,7 @@ for k in 1 2 3 4 5; do
   rc=$?; [ $rc = 75 ] && DENVS=$((DENVS * 3 / 4)) && continue; [ $rc = 0 ] || { echo "FAILED student"; exit 1; }
 done
 [ -s $S3 ] || { echo "no student"; exit 1; }; rm -f ${S3%.pt}_it*.pt
-# 4) student evals: v2 vs v3, same low v13c, D435i holes + deploy fill; explorer carrot (1 m, 5 Hz) and final goal
+# 4) student evals: v2 vs v3, same low v14c, D435i holes + deploy fill; explorer carrot (1 m, 5 Hz) and final goal
 for SS in v2:$S2 v3:$S3; do n=${SS%%:*}; ck=${SS#*:}
   for W in base chairs; do for C in 1.0 0; do EV=480
     run $R/student_${n}_${W}_c${C}_art.json eval_nav_${n}_${W}_c$C scripts/eval_hipan_nav.py --teacher $T --student $ck \

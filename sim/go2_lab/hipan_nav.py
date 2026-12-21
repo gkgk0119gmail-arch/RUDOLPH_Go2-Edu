@@ -535,11 +535,15 @@ class NavVecEnv:
         tout = torch.zeros_like(done)
         coll = torch.zeros_like(done)
         cs = u.scene["contact_forces"]
+        tilt_end = torch.zeros(self.num_envs, device=self.device)  # trunk tilt [rad] just before an episode ended
         for _ in range(self.decim):
             with torch.no_grad():
                 act, m = self.low(self.hist.push(self._low_obs()))
             self.m_est = m
+            g = u.scene["robot"].data.projected_gravity_b.torch
+            tilt = torch.acos((-g[:, 2]).clamp(-1.0, 1.0))
             _, _, term, trunc, _ = self.env.step(act)
+            tilt_end = torch.where((term | trunc).bool() & ~done, tilt, tilt_end)
             if self.cn is not None:
                 self.cn.reset((term | trunc).bool())
                 self._c = self.cn()
@@ -596,7 +600,8 @@ class NavVecEnv:
             log["/nav/fall_step"] = float((done & ~succ & ~tout).sum() / ended)
         # success ends the episode without a terminal state: bootstrap it like a time-out, otherwise the positive
         # visitation/speed terms would teach the robot to avoid the goal
-        extras = {"time_outs": tout | succ, "log": log, "success": succ, "done": done, "timeout": tout, "collision": coll}
+        extras = {"time_outs": tout | succ, "log": log, "success": succ, "done": done, "timeout": tout, "collision": coll,
+                  "tilt_end": tilt_end}
         return self._obs, rew, done.long(), extras
 
     def close(self):

@@ -85,6 +85,8 @@ with launch_simulation(cfg, args):
     L = ns.len[task0].clone()
     rows = (ns.tile // args.cols).float() / max(args.rows - 1, 1)
     out = torch.full((n,), -1, dtype=torch.long, device=dev)  # 0 success, 1 fall, 2 time-out
+    tipped = torch.zeros(n, dtype=torch.bool, device=dev)    # fall with the trunk tilted > 0.6 rad (else: trunk / head
+                                                              # ran into something while upright)
     t_end = torch.zeros(n, device=dev)
     crouch = torch.zeros(n, device=dev)
     coll_steps = torch.zeros(n, device=dev)   # high-level steps with a leg / hip / trunk contact (> 1 N) on an obstacle
@@ -112,6 +114,7 @@ with launch_simulation(cfg, args):
         d = done.bool() & live
         res = torch.where(ex["success"], 0, torch.where(ex["timeout"], 2, 1))
         out = torch.where(d, res, out)
+        tipped |= d & (res == 1) & (ex["tilt_end"] > 0.6)
         t_end = torch.where(d, torch.full_like(t_end, steps * 0.1), t_end)
         if args.student:
             h = h * (~done.bool()).float()[:, None]
@@ -125,6 +128,8 @@ with launch_simulation(cfg, args):
         k = max(int(m.sum()), 1)
         s = (out == 0) & m
         return dict(n=int(m.sum()), success=round(float(s.sum()) / k, 3), fall=round(float(((out == 1) & m).sum()) / k, 3),
+                    fall_tipped=round(float((tipped & m).sum()) / k, 3),
+                    fall_upright_hit=round(float(((out == 1) & ~tipped & m).sum()) / k, 3),
                     timeout=round(float(((out == 2) & m).sum()) / k, 3), unfinished=round(float(((out < 0) & m).sum()) / k, 3),
                     time_s=round(float(t_end[s].mean()), 1) if s.any() else None,
                     speed=round(float((L[s] / t_end[s].clamp(min=0.1)).mean()), 2) if s.any() else None,
