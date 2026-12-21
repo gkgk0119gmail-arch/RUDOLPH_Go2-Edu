@@ -198,6 +198,7 @@ heading random within +-15 deg, 0.5 m/s straight, 20 ms. Mean over the 6 cases p
 | teacher v13 | 7 / 92 % | 61 / 39 % | 91 / 91 % | 75 / 63 % |
 | v13c | 7 / 93 % | 1 / 99 % | 41 / 99 % | 39 / 36 % |
 | v13c, start heading exactly along the flight | 6 / 94 % | 1 / 99 % | 35 / 99 % | 32 / 17 % |
+| **teacher v14** | **93 / 7 %** | **98 / 2 %** | **2 / 5 %** | 14 / 14 % |
 
 This is the robot's fault from 12-21 in simulation: going down, every v13c robot turns more than 20 deg off the flight. On the
 open pyramids it does not show as a failure: with the same +-15 deg start, v13c still "descends" 0.14 / 0.16 m 97 / 93 %, but its
@@ -216,3 +217,8 @@ the flight's direction, and the teacher has never seen a wall in its height map.
 - 1500 iterations, then student v14c (from v13c, `--mirror --stop_weight 3`, 2500 iterations) and map student v14p (from
   v13p); the queue also runs the corridor test for the teacher and both students. `scripts/check_v14_task.py` checks that
   the corridor columns are found and start on the axis.
+
+Teacher v14 (2026-12-21 17:44, 1500 iterations from v13; 2048 robots after the first 100 iterations because another user's
+training took 13 GB of the card): table above, mean heading error 3-4 deg (v13: 13-17 deg); at 0.18 m risers up / down
+85-88 / 94 %. Stop test (512 per direction, 20 ms), rolled over up / down 0.8 / 0.6 % (v13 0.2 / 0 %), a foot held up after
+the stop 1.4 / 17.8 % (v13 4.1 / 19.5 %). Students v14c / v14p distilling (queue `sim/logs/queue_v14_all.sh` on the 5090).

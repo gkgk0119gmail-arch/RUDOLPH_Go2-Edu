@@ -28,6 +28,7 @@ END=$(( $(it_of $T0) + ${ITERS:-1500} - 1 ))
 last() { ls -t logs/rsl_rl/hipan_low/*_teacher_v$V/model_*.pt 2>/dev/null | head -1; }
 for k in 1 2 3 4 5 6; do   # a training stopped by the guard goes on from its last checkpoint
   C=$(last); C=${C:-$T0}; LEFT=$(( END - $(it_of $C) )); [ $C = $T0 ] && LEFT=$((LEFT+1)); [ $LEFT -le 0 ] && break
+  [ $C != $T0 ] && [ $LEFT -le 1 ] && break   # a resumed run ends one short of END: done (no 1-iteration reruns)
   echo "$(date +%T) train v$V from $C, $LEFT iterations, $ENVS envs"
   NEED=${TNEED:-11000} guarded train_hipan_low_v$V scripts/rl.py train --task Go2-HiPAN-Low-V$V --num_envs $ENVS --max_iterations $LEFT --seed 17 --run_name teacher_v$V --checkpoint "$(realpath $C)" ${XTRA:-}
   rc=$?; [ $rc = 0 ] || [ $rc = 75 ] || { echo "FAILED train v$V"; exit 1; }
