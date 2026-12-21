@@ -84,6 +84,39 @@ class HipanNavPolicy:
         return err
 
 
+def _run_bounds(valid, axis):
+    """For every cell: index of the nearest valid cell before / after it along axis (-1 / n if none)."""
+    v = np.moveaxis(valid, axis, -1)
+    n = v.shape[-1]
+    idx = np.arange(n)
+    before = np.maximum.accumulate(np.where(v, idx, -1), axis=-1)
+    after = np.minimum.accumulate(np.where(v, idx, n)[..., ::-1], axis=-1)[..., ::-1]
+    return np.moveaxis(before, -1, axis), np.moveaxis(after, -1, axis)
+
+
+def fill_holes(m, max_run=6, near=2.5, same=0.4):
+    """Blocks without depth INSIDE one near surface -> linear fill from the two sides (rows, then columns).
+    NX 12-21: ~25 such blocks per frame (max 129) in walls < 1.5 m; as DEPTH_MAX they read as open space the sim
+    never showed. Filled only when the gap is <= max_run blocks along that axis, both sides < near m and within
+    same m of each other: a corridor end or a doorway (wide gap, or sides far apart in depth) stays open."""
+    out = m.copy()
+    for axis in (1, 0):
+        valid = np.isfinite(out)
+        b, a = _run_bounds(valid, axis)
+        n = m.shape[axis]
+        ok = ~valid & (b >= 0) & (a < n) & (a - b - 1 <= max_run)
+        if not ok.any():
+            continue
+        bi, ai = np.clip(b, 0, n - 1), np.clip(a, 0, n - 1)
+        vb = np.take_along_axis(out, bi, axis)
+        va = np.take_along_axis(out, ai, axis)
+        ok &= (np.maximum(vb, va) < near) & (np.abs(vb - va) < same)
+        pos = np.indices(m.shape)[axis]
+        w = (pos - b) / np.maximum(a - b, 1)
+        out[ok] = (vb + (va - vb) * w)[ok]
+    return out
+
+
 class DepthConverter:
     """Real D435i depth (uint16 mm, any resolution) -> the sim student image: 64 x 112, 87 x 58 deg pinhole,
     camera pitched ``sim_pitch`` down. The real camera is pitched ``real_pitch`` down, so the sim image centre sits
@@ -91,7 +124,7 @@ class DepthConverter:
     block (4 x 4 samples); a block with no valid pixel = DEPTH_MAX (the sim maps no-hit rays to DEPTH_MAX)."""
 
     def __init__(self, K, width, height, hw=(64, 112), fov_deg=(87.0, 58.0), sim_pitch_deg=13.0,
-                 real_pitch_deg=11.6, depth_max=4.0, samples=4, fill_left=12):
+                 real_pitch_deg=11.6, depth_max=4.0, samples=4, fill_left=12, fill_holes=6, hole_near=2.5, hole_same=0.4):
         fx, cx, fy, cy = K[0], K[2], K[4], K[5]
         Ho, Wo = hw
         tx, ty = np.tan(np.radians(fov_deg[0] / 2)), np.tan(np.radians(fov_deg[1] / 2))
@@ -105,6 +138,7 @@ class DepthConverter:
         self.rows, self.cols = rows, cols
         self.hw, self.s, self.dmax = hw, samples, depth_max
         self.fill_left = int(fill_left)    # output columns at the left edge whose empty blocks are filled (0 = off)
+        self.fill_holes, self.hole_near, self.hole_same = int(fill_holes), hole_near, hole_same
         self.pad_rows = int(((cy + dy + ty * fy) - (height - 1)).clip(min=0))
 
     def __call__(self, depth_mm):
@@ -126,6 +160,8 @@ class DepthConverter:
             for c in range(self.fill_left - 1, -1, -1):
                 hole = np.isnan(m[:, c])
                 m[hole, c] = m[hole, c + 1]
+        if self.fill_holes:
+            m = fill_holes(m, self.fill_holes, self.hole_near, self.hole_same)
         m = np.nan_to_num(m, nan=self.dmax)
         return (np.clip(m, 0, self.dmax) / self.dmax).astype(np.float32)
 
