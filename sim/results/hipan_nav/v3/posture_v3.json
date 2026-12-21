@@ -1,0 +1,26 @@
+{
+ "open (no overhang around)": {
+  "share": 0.72,
+  "cmd_h": 0.296,
+  "act_h": 0.292,
+  "low_share": 0.041
+ },
+ "overhang ahead (approach)": {
+  "share": 0.187,
+  "cmd_h": 0.293,
+  "act_h": 0.291,
+  "low_share": 0.063
+ },
+ "under overhang": {
+  "share": 0.053,
+  "cmd_h": 0.253,
+  "act_h": 0.259,
+  "low_share": 0.453
+ },
+ "just passed (overhang behind only)": {
+  "share": 0.039,
+  "cmd_h": 0.295,
+  "act_h": 0.294,
+  "low_share": 0.05
+ }
+}
