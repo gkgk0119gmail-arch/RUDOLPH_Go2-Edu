@@ -4,6 +4,10 @@ A world is a grid of square tiles (rooms). Each tile holds boxes:
   * outer walls, 0-2 partition walls with doorways; some doorways have a low (optionally tilted) lintel above them
   * tables (thin legs + top), floating beams and low slabs (collapsed debris: crouch or roll to pass under)
   * floor clutter (must be avoided)
+  * variant "v3" / "chairs" (nav v3, 12-21): chairs (4 legs of 2-3 cm + seat, most with a backrest, half of them
+    pushed against a table), thin poles (3 cm) and narrow doorways (0.70-0.95 m); thin boxes are rasterised at least
+    one cell wide (a 2-5 cm leg could fall between the 0.1 m cell centres and vanish from the map and the planner).
+    "base" draws exactly the worlds of nav v1 / v2.
 Every box is axis-aligned in its own frame, rotated by yaw and then by a pitch about its local y axis (tilted beams).
 
 Per tile we also produce the privileged 2.5D map the teacher sees (HiPAN: 2.5D elevation + 3D occupancy; we keep
@@ -68,8 +72,33 @@ def _floating(c_xy, size_xy, bottom, thick, yaw=0.0, pitch=0.0) -> Box:
     return Box((c_xy[0], c_xy[1], bottom - z0), b.s, yaw, pitch)
 
 
-def make_tile(rng: np.random.Generator, difficulty: float) -> list[Box]:
+VARIANTS = {  # chairs (min, max + k * difficulty), poles, share of narrow doorways
+    "base": None,
+    "v3": dict(chairs=(0, 3, 4), poles=(0, 2, 2), narrow=0.4),
+    "chairs": dict(chairs=(6, 10, 4), poles=(1, 3, 2), narrow=0.6),
+}
+
+
+def chair(rng: np.random.Generator, c, yaw) -> list[Box]:
+    """Seat 0.38-0.50 m square at 0.42-0.48 m on four 2-3 cm legs; 70 % with a backrest (seat +0.35-0.45 m)."""
+    sx, sy = rng.uniform(0.38, 0.5, 2)
+    top, th, leg = rng.uniform(0.42, 0.48), rng.uniform(0.03, 0.05), rng.uniform(0.02, 0.03)
+    R = Box((0, 0, 0), (1, 1, 1), yaw).rot()
+    bx = [Box((c[0], c[1], top - th / 2), (sx, sy, th), yaw)]
+    for i in (-1, 1):
+        for j in (-1, 1):
+            o = R @ np.array([i * (sx / 2 - leg), j * (sy / 2 - leg), 0.0])
+            bx.append(Box((c[0] + o[0], c[1] + o[1], (top - th) / 2), (leg, leg, top - th), yaw))
+    if rng.random() < 0.7:
+        bh = rng.uniform(0.35, 0.45)
+        o = R @ np.array([-(sx / 2 - 0.015), 0.0, 0.0])
+        bx.append(Box((c[0] + o[0], c[1] + o[1], top + bh / 2), (0.03, sy, bh), yaw))
+    return bx
+
+
+def make_tile(rng: np.random.Generator, difficulty: float, variant: str = "base") -> list[Box]:
     d = float(np.clip(difficulty, 0.0, 1.0))
+    V = VARIANTS[variant]
     L = TILE
     t = 0.2
     bx = [Box((L / 2, t / 2, WALL_H / 2), (L, t, WALL_H)), Box((L / 2, L - t / 2, WALL_H / 2), (L, t, WALL_H)),
@@ -84,6 +113,9 @@ def make_tile(rng: np.random.Generator, difficulty: float) -> list[Box]:
         n_door = rng.integers(1, 3)
         doors = sorted(rng.uniform(1.2, L - 1.2, n_door))
         widths = rng.uniform(0.9, 1.6, n_door)
+        if V is not None:
+            narrow = rng.random(n_door) < V["narrow"]
+            widths = np.where(narrow, rng.uniform(0.70, 0.95, n_door), widths)
         segs, x0 = [], t
         for dc, w in zip(doors, widths):
             a, b = max(x0, dc - w / 2), dc + w / 2
@@ -109,12 +141,14 @@ def make_tile(rng: np.random.Generator, difficulty: float) -> list[Box]:
         return rng.uniform(margin, L - margin, 2)
 
     # tables: legs + top
+    tables = []
     for _ in range(rng.integers(0, 3 + int(3 * d))):
         sx, sy = rng.uniform(0.8, 2.0), rng.uniform(0.6, 1.2)
         top = rng.uniform(MIN_CLEAR + 0.05, 0.8)
         c, yaw = rand_xy(1.2), rng.uniform(-np.pi, np.pi)
         tb = Box((c[0], c[1], top - 0.02), (sx, sy, 0.04), yaw)
         bx.append(tb)
+        tables.append((c, yaw, sx, sy))
         R = tb.rot()
         for i in (-1, 1):
             for j in (-1, 1):
@@ -133,15 +167,38 @@ def make_tile(rng: np.random.Generator, difficulty: float) -> list[Box]:
         h = rng.uniform(0.3, 1.0)
         c = rand_xy()
         bx.append(Box((c[0], c[1], h / 2), (s[0], s[1], h), rng.uniform(-np.pi, np.pi)))
+    if V is not None:
+        lo, hi, k = V["chairs"]
+        for _ in range(rng.integers(lo, hi + int(k * d) + 1)):
+            if tables and rng.random() < 0.5:  # pushed to a table side, facing it
+                (tc, tyaw, sx, sy) = tables[rng.integers(len(tables))]
+                side = rng.integers(4)
+                ax, sg = side % 2, (-1) ** (side // 2)
+                off = np.array([sg * (sx / 2 + rng.uniform(0.1, 0.35)), rng.uniform(-0.3, 0.3) * sy]) if ax == 0 else \
+                    np.array([rng.uniform(-0.3, 0.3) * sx, sg * (sy / 2 + rng.uniform(0.1, 0.35))])
+                cy_, sy_ = np.cos(tyaw), np.sin(tyaw)
+                c = np.array([tc[0] + cy_ * off[0] - sy_ * off[1], tc[1] + sy_ * off[0] + cy_ * off[1]])
+                yaw = tyaw + (0.0 if ax == 0 else np.pi / 2) + (np.pi if sg < 0 else 0.0) + rng.uniform(-0.4, 0.4)
+                c = np.clip(c, 0.5, L - 0.5)
+            else:
+                c, yaw = rand_xy(0.6), rng.uniform(-np.pi, np.pi)
+            bx += chair(rng, c, yaw)
+        lo, hi, k = V["poles"]
+        for _ in range(rng.integers(lo, hi + int(k * d) + 1)):  # coat stands, lamp poles, sign posts
+            c, h, w = rand_xy(0.6), rng.uniform(0.8, 1.2), rng.uniform(0.025, 0.04)
+            bx.append(Box((c[0], c[1], h / 2), (w, w, h), rng.uniform(-np.pi, np.pi)))
     return bx
 
 
-def rasterize(boxes: list[Box], n: int = int(round(TILE / RES))) -> tuple[np.ndarray, np.ndarray]:
-    """(elev, clear) [n, n] indexed [ix, iy] for cell centres ((i + 0.5) * RES)."""
+def rasterize(boxes: list[Box], n: int = int(round(TILE / RES)), thin_fix: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """(elev, clear) [n, n] indexed [ix, iy] for cell centres ((i + 0.5) * RES). thin_fix: boxes thinner than 1.5 cells
+    in x or y are rasterised 1.5 cells wide there (the mesh keeps the true size)."""
     nz = int(round(ZMAX / ZRES))
     occ = np.zeros((n, n, nz), bool)
     z = (np.arange(nz) + 0.5) * ZRES
     for b in boxes:
+        if thin_fix and min(b.s[0], b.s[1]) < 1.5 * RES:
+            b = Box(b.c, (max(b.s[0], 1.5 * RES), max(b.s[1], 1.5 * RES), b.s[2]), b.yaw, b.pitch)
         cr = b.corners()
         lo = np.clip(np.floor(cr[:, :2].min(0) / RES).astype(int), 0, n - 1)
         hi = np.clip(np.ceil(cr[:, :2].max(0) / RES).astype(int), 0, n - 1)
@@ -222,7 +279,7 @@ def plan_tasks(clear: np.ndarray, rng: np.random.Generator, n_tasks: int, dist_r
     return np.array(starts), np.array(goals), paths
 
 
-def build_world(rows: int, cols: int, seed: int = 0, n_tasks: int = 64, difficulty=None) -> dict:
+def build_world(rows: int, cols: int, seed: int = 0, n_tasks: int = 64, difficulty=None, variant: str = "base") -> dict:
     """Tiles laid out on a grid; tile (r, c) covers x in [r, r+1) * TILE, y in [c, c+1) * TILE (world frame)."""
     rng = np.random.default_rng(seed)
     n = int(round(TILE / RES))
@@ -233,8 +290,8 @@ def build_world(rows: int, cols: int, seed: int = 0, n_tasks: int = 64, difficul
         for c in range(cols):
             d = r / max(rows - 1, 1) if difficulty is None else difficulty
             for _ in range(10):  # regenerate until the tile has enough tasks
-                bx = make_tile(rng, d)
-                e, cl = rasterize(bx, n)
+                bx = make_tile(rng, d, variant)
+                e, cl = rasterize(bx, n, thin_fix=variant != "base")
                 s, g, p = plan_tasks(cl, rng, n_tasks)
                 if len(s) >= n_tasks // 2:
                     break

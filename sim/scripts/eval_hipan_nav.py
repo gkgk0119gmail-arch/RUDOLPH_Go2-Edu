@@ -34,6 +34,10 @@ ap.add_argument("--pilot", default="policy", choices=["policy", "path", "straigh
                 help="path = joystick stand-in: 0.5 m/s towards the reference path 1 m ahead, height 0.30, no obstacle sense; "
                      "straight = same towards the final goal (drives into walls)")
 ap.add_argument("--switch", type=float, default=0.0, help="per-step probability of a goal change")
+ap.add_argument("--world", default="base", help="nav_world variant: base | v3 | chairs")
+ap.add_argument("--artifacts", type=float, default=0.0, help="D435i holes + deploy hole fill on the student depth")
+ap.add_argument("--carrot_period", type=int, default=1, help="carrot refresh every k low steps (10 = explorer 5 Hz)")
+ap.add_argument("--contact", default="auto", help="foot contacts on the low obs: auto | clean | noisy | rl_weak | zero")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -42,23 +46,24 @@ cfg, agent = resolve_task_config(TASK, "rsl_rl_cfg_entry_point")
 cfg.scene.num_envs, cfg.seed = args.envs, args.seed
 g = cfg.scene.terrain.terrain_generator
 g.num_rows, g.num_cols, g.seed = args.rows, args.cols, args.seed
+g.variant = args.world
 
 with launch_simulation(cfg, args):
     import gymnasium as gym
     import torch
-    from isaaclab_rl.rsl_rl import check_rsl_rl_version, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
+    from go2_lab.rl_compat import make_runner
 
     from go2_lab.hipan_nav import NavVecEnv
 
     env = gym.make(TASK, cfg=cfg)
-    venv = NavVecEnv(env, args.low, depth=bool(args.student))
+    venv = NavVecEnv(env, args.low, depth=bool(args.student), depth_artifacts=args.artifacts, contact=args.contact)
     ns, dev, n = venv.ns, venv.device, venv.num_envs
-    agent = handle_deprecated_rsl_rl_cfg(agent, check_rsl_rl_version())
-    runner = create_rsl_rl_runner(venv, agent)
+    runner = make_runner(venv, agent)
     runner.load(args.teacher)
     actor = runner.alg.actor.eval()
     ns.final_only = not args.pgcl
     ns.carrot_m = args.carrot
+    ns.carrot_period = args.carrot_period
     filt = None
     if args.filter:
         from go2_lab.hipan_nav import SafetyFilter
@@ -82,6 +87,8 @@ with launch_simulation(cfg, args):
     out = torch.full((n,), -1, dtype=torch.long, device=dev)  # 0 success, 1 fall, 2 time-out
     t_end = torch.zeros(n, device=dev)
     crouch = torch.zeros(n, device=dev)
+    coll_steps = torch.zeros(n, device=dev)   # high-level steps with a leg / hip / trunk contact (> 1 N) on an obstacle
+    stall = torch.zeros(n, device=dev)        # high-level steps slower than 0.05 m/s (stuck / hesitating)
     steps = 0
     while (out < 0).any() and steps < 700:
         with torch.no_grad():
@@ -100,6 +107,8 @@ with launch_simulation(cfg, args):
         steps += 1
         live = out < 0
         crouch += (live & (obs["priv"][:, 3] < 0.25)).float()  # body height below 0.25 m
+        coll_steps += (live & ex["collision"]).float()
+        stall += (live & ~done.bool() & (obs["priv"][:, :2].norm(dim=1) < 0.05)).float()
         d = done.bool() & live
         res = torch.where(ex["success"], 0, torch.where(ex["timeout"], 2, 1))
         out = torch.where(d, res, out)
@@ -119,7 +128,10 @@ with launch_simulation(cfg, args):
                     timeout=round(float(((out == 2) & m).sum()) / k, 3), unfinished=round(float(((out < 0) & m).sum()) / k, 3),
                     time_s=round(float(t_end[s].mean()), 1) if s.any() else None,
                     speed=round(float((L[s] / t_end[s].clamp(min=0.1)).mean()), 2) if s.any() else None,
-                    crouch_share=round(float((crouch[m] / (t_end[m] * 10).clamp(min=1)).mean()), 3))
+                    crouch_share=round(float((crouch[m] / (t_end[m] * 10).clamp(min=1)).mean()), 3),
+                    collision_ep=round(float(((coll_steps > 0) & m).sum()) / k, 3),
+                    collision_steps=round(float((coll_steps[m] / (t_end[m] * 10).clamp(min=1)).mean()), 4),
+                    stall_share=round(float((stall[m] / (t_end[m] * 10).clamp(min=1)).mean()), 3))
 
     res = dict(all=summ(torch.ones(n, dtype=torch.bool, device=dev)))
     for name, lo, hi in (("easy", -0.1, 0.34), ("mid", 0.34, 0.67), ("hard", 0.67, 1.1)):
@@ -132,6 +144,8 @@ with launch_simulation(cfg, args):
         print(k, v, flush=True)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(dict(teacher=args.teacher, student=args.student, seed=args.seed,
+        Path(args.out).write_text(json.dumps(dict(teacher=args.teacher, student=args.student, seed=args.seed, low=args.low,
+                                                  world=args.world, artifacts=args.artifacts, contact=venv.contact,
+                                                  carrot_period=args.carrot_period,
                                                   switch=args.switch, pgcl=args.pgcl, carrot=args.carrot, filter=args.filter, pilot=args.pilot, results=res), indent=1))
     env.close()

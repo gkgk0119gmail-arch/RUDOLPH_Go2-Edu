@@ -58,7 +58,7 @@ class NavTerrainGenerator:
             cfg.num_rows, cfg.num_cols = w["rows"], w["cols"]
         else:
             w = nw.build_world(cfg.num_rows, cfg.num_cols, seed=cfg.seed or 0, n_tasks=cfg.n_tasks,
-                               difficulty=cfg.difficulty)
+                               difficulty=cfg.difficulty, variant=cfg.variant)
         self.terrain_mesh = nw.world_mesh(w)
         o = np.zeros((cfg.num_rows, cfg.num_cols, 3), np.float32)
         for r in range(cfg.num_rows):
@@ -81,6 +81,7 @@ class NavTerrainGeneratorCfg(TerrainGeneratorCfg):
     n_tasks: int = 64
     difficulty: float | None = None  # None: grows with the row index 0 -> 1
     scene: str = "random"            # or "beam_test" (scripts/check_depth_overhead.py)
+    variant: str = "base"            # nav_world.VARIANTS: base (v1 / v2 worlds) | v3 (+ chairs, poles, narrow doors) | chairs
 
 
 # --------------------------------------------------------------------------------------------- task state
@@ -126,9 +127,27 @@ class NavState:
         self.fresh = torch.ones(n, dtype=torch.bool, device=dev)
         self.final_only = False                      # evaluation / student: no sub-goals
         self.goal_override = None                    # [n, 2] world goal set from outside (goal selector)
-        self.carrot_m = 0.0                          # > 0: observed goal = reference path point this far ahead of the
-        self.cidx = torch.zeros(n, dtype=torch.long, device=dev)  # robot (the real planner's carrot); arrival
+        # carrot: observed goal = reference path point carrot_d m ahead of the robot (the real planner's / voxel
+        # explorer's carrot); arrival is still checked against the final goal. Per robot: carrot_on, carrot_d.
+        # carrot_share > 0 (nav v3): a share of the episodes, carrot distance drawn from carrot_range per episode.
+        self.carrot_on = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.carrot_d = torch.zeros(n, device=dev)
+        self.carrot_share, self.carrot_range = 0.0, (0.8, 1.5)
+        self.carrot_period = 1                       # carrot refreshed every k low-level steps (explorer 5 Hz: 10)
+        self.carrot_xy = torch.zeros(n, 2, device=dev)
+        self.carrot_tick = torch.full((n,), -1, dtype=torch.long, device=dev)
+        self.cidx = torch.zeros(n, dtype=torch.long, device=dev)
         self.stats = dict(success=0.0, final=0.0, d=1.0)
+
+    @property
+    def carrot_m(self):
+        return float(self.carrot_d.max())
+
+    @carrot_m.setter
+    def carrot_m(self, v):
+        """Old scalar interface: the same carrot distance for every robot (0 = final goal)."""
+        self.carrot_on[:] = v > 0
+        self.carrot_d[:] = v
 
     # ---- tasks
     def new_task(self, ids):
@@ -142,6 +161,13 @@ class NavState:
         """PGCL update from the episode that just ended, then the start pose of the next one."""
         self.ended_success[ids] = self.success[ids]
         old = ids[~self.fresh[ids]]
+        if self.carrot_share > 0 and len(old):  # carrot episodes: no PGCL bookkeeping, new task after a success
+            co = old[self.carrot_on[old]]
+            self.fails[co] = torch.where(self.success[co], 0, self.fails[co] + 1)
+            rn = co[self.success[co] | (self.fails[co] >= 3)]
+            if len(rn):
+                self.new_task(rn)
+            old = old[~self.carrot_on[old]]
         if len(old):
             succ = self.success[old]
             L = self.len[self.task[old]]
@@ -160,7 +186,12 @@ class NavState:
             self.fresh[new] = False
         if self.final_only:
             self.d[ids] = 1e3
-        self.arc[ids] = torch.minimum(self.d[ids], self.len[self.task[ids]])
+        if self.carrot_share > 0:
+            self.carrot_on[ids] = torch.rand(len(ids), device=self.dev) < self.carrot_share
+            self.carrot_d[ids] = torch.empty(len(ids), device=self.dev).uniform_(*self.carrot_range)
+        self.arc[ids] = torch.where(self.carrot_on[ids], self.len[self.task[ids]],
+                                    torch.minimum(self.d[ids], self.len[self.task[ids]]))
+        self.carrot_tick[ids] = -1
         self.success[ids] = False
         self.cidx[ids] = 0
         self.t[ids] = 0
@@ -177,7 +208,13 @@ class NavState:
         k = torch.randint(0, self.per, (len(ids),), device=self.dev)
         self.task[ids] = self.tile[ids] * self.per + k
         self.arc[ids] = self.len[self.task[ids]]
-        self.cidx[ids] = 0
+        # carrot on the new path from its point closest to the robot (the real planner plans from the robot)
+        pos = self.env.scene["robot"].data.root_pos_w.torch[ids, :2]
+        P = self.pts[self.task[ids]]
+        last = (self.len[self.task[ids]] / 0.1).round().long().clamp(0, P.shape[1] - 1)
+        k = torch.arange(P.shape[1], device=self.dev)[None]
+        self.cidx[ids] = ((P - pos[:, None]).norm(dim=2) + 1e3 * (k > last[:, None]).float()).argmin(1)
+        self.carrot_tick[ids] = -1
         L = (self.goal_w()[ids] - self.env.scene["robot"].data.root_pos_w.torch[ids, :2]).norm(dim=1) * 1.5
         self.limit[ids] = self.t[ids] + ((10.0 + 3.0 * L) / self.env.step_dt).long()
 
@@ -203,9 +240,8 @@ class NavState:
         return near & final
 
     # ---- observations / rewards helpers
-    def carrot_w(self):
-        """Reference-path point carrot_m ahead of the closest path point to the robot (progress never goes back);
-        still checked against the final goal for arrival. Stands in for deploy/clearance_map.py's planner."""
+    def _progress(self):
+        """Update cidx (closest reference path point, never going back) -> (path points, last index, robot xy)."""
         pos = self.env.scene["robot"].data.root_pos_w.torch[:, :2]
         P = self.pts[self.task]                                         # [n, 200, 2]
         last = (self.len[self.task] / 0.1).round().long().clamp(0, P.shape[1] - 1)
@@ -213,13 +249,39 @@ class NavState:
         d = (P - pos[:, None]).norm(dim=2) + 1e3 * (k > last[:, None]).float()
         d = d + 1e3 * ((k < self.cidx[:, None]) | (k > self.cidx[:, None] + 30)).float()  # 0-3 m ahead of the progress
                                                                                           # (no jump across a U-turn)
-        self.cidx = torch.maximum(self.cidx, d.argmin(1))
-        i = torch.minimum(self.cidx + int(round(self.carrot_m / 0.1)), last)
-        return P[torch.arange(self.n, device=self.dev), i]
+        self.cidx = torch.minimum(torch.maximum(self.cidx, d.argmin(1)), last)
+        return P, last, pos
+
+    def carrot_w(self):
+        """Reference-path point carrot_d ahead of the closest path point to the robot (progress never goes back);
+        still checked against the final goal for arrival. Stands in for the real planner / voxel explorer. Refreshed
+        every carrot_period low-level steps (held in between, as the explorer's 5 Hz /goal_pose)."""
+        P, last, _ = self._progress()
+        i = torch.minimum(self.cidx + (self.carrot_d / 0.1).round().long(), last)
+        c = P[torch.arange(self.n, device=self.dev), i]
+        tick = self.t // max(self.carrot_period, 1)
+        upd = tick != self.carrot_tick
+        self.carrot_tick = torch.where(upd, tick, self.carrot_tick)
+        self.carrot_xy = torch.where(upd[:, None], c, self.carrot_xy)
+        return self.carrot_xy
+
+    def progress_dist(self):
+        """Distance left for the progress reward: along the reference path for carrot robots (a straight-line distance
+        to a goal behind a wall rewards walking into the wall), straight to the (sub)goal otherwise."""
+        pos = self.env.scene["robot"].data.root_pos_w.torch[:, :2]
+        eu = (self.goal_w() - pos).norm(dim=1)
+        if not bool(self.carrot_on.any()):
+            return eu
+        P, last, pos = self._progress()
+        rows = torch.arange(self.n, device=self.dev)
+        along = (last - self.cidx).float() * 0.1 + (P[rows, self.cidx] - pos).norm(dim=1)
+        return torch.where(self.carrot_on & (self.goal_override is None), along, eu)
 
     def goal_feat(self):
         r = self.env.scene["robot"].data
-        goal = self.carrot_w() if self.carrot_m > 0 and self.goal_override is None and self.final_only else self.goal_w()
+        goal = self.goal_w()
+        if self.goal_override is None and bool(self.carrot_on.any()):
+            goal = torch.where(self.carrot_on[:, None], self.carrot_w(), goal)
         g = goal - r.root_pos_w.torch[:, :2]
         yaw = r.heading_w.torch
         c, s = torch.cos(yaw), torch.sin(yaw)
@@ -357,9 +419,15 @@ REWARD_W = dict(arrive=5.0, progress=3.0, visit=0.2, speed=0.25, rate=-0.1, smoo
 
 
 class NavVecEnv:
-    """rsl_rl VecEnv: one high-level step (0.1 s) = ``decim`` low-level student steps."""
+    """rsl_rl VecEnv: one high-level step (0.1 s) = ``decim`` low-level student steps.
 
-    def __init__(self, env, low_student: str, decim: int = 5, depth: bool = False):
+    Foot contacts (obs 36:40) as the low student was distilled (and as the C++ node feeds it): zeros for --no_contact
+    students, real-like faults (go2_lab/contact_noise.py) for --contact_noise students (v9c+), clean otherwise. The
+    nav policy sees the same 62 values (on the robot it reads them from /hipan/debug).
+    ``depth_artifacts`` > 0: D435i holes + the deploy hole fill on the depth image (go2_lab/depth_artifacts.py)."""
+
+    def __init__(self, env, low_student: str, decim: int = 5, depth: bool = False, depth_artifacts: float = 0.0,
+                 contact: str = "auto"):
         from rsl_rl.env import VecEnv  # noqa: F401  (interface reference)
 
         from .hipan_student import HipanStudent, History
@@ -377,6 +445,20 @@ class NavVecEnv:
         for p in self.low.parameters():
             p.requires_grad_(False)
         self.hist = History(self.num_envs, self.device, d=ck["obs_dim"])
+        if contact == "auto":
+            contact = "zero" if ck.get("no_contact", False) else "noisy" if ck.get("contact_noise", False) else "clean"
+        self.contact = contact
+        self.cn = None
+        if contact in ("noisy", "rl_weak"):
+            from .contact_noise import ContactNoise
+
+            self.cn = ContactNoise(u, mode=contact)
+        self._c = None
+        self.depth_art = None
+        if depth and depth_artifacts > 0:
+            from .depth_artifacts import D435iArtifacts
+
+            self.depth_art = D435iArtifacts(self.num_envs, self.device, DEPTH_HW, strength=depth_artifacts)
         t = lambda v: torch.tensor(v, device=self.device)  # noqa: E731
         self.c_lo, self.c_hi, self.c_nom = t(C_LO), t(C_HI), t(C_NOM)
         self.a_nom = (self.c_nom - (self.c_lo + self.c_hi) / 2) / ((self.c_hi - self.c_lo) / 2)
@@ -390,6 +472,7 @@ class NavVecEnv:
         self.ep_len = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         env.reset()
         self.ns = nav_state(u)
+        self._c = self.cn() if self.cn is not None else None
         self.prev_dist = self._goal_dist()
         self._obs = self._observe()
 
@@ -406,7 +489,7 @@ class NavVecEnv:
         return self._obs
 
     def _goal_dist(self):
-        return (self.ns.goal_w() - self.unwrapped.scene["robot"].data.root_pos_w.torch[:, :2]).norm(dim=1)
+        return self.ns.progress_dist()
 
     def _open_overhead(self):
         """1 where the clearance over x -0.4..1.0 m, |y| <= 0.3 m (robot frame) is >= 0.6 m (stand + margin)."""
@@ -416,6 +499,10 @@ class NavVecEnv:
     def _low_obs(self):
         o = self.unwrapped.obs_buf["student"].clone()
         o[:, CMD_SLICE] = self.cmd
+        if self.contact == "zero":
+            o[:, 36:40] = 0.0
+        elif self._c is not None:
+            o[:, 36:40] = self._c
         return o
 
     def _observe(self):
@@ -426,8 +513,14 @@ class NavVecEnv:
         d = dict(nav=nav, priv=motion_state(u), map=ns.local_map(), est=self.m_est.clone())
         if self.depth:
             z = u.scene["depth"].data.output["distance_to_image_plane"].torch
-            d["depth"] = (torch.nan_to_num(z, nan=DEPTH_MAX, posinf=DEPTH_MAX).clamp(0, DEPTH_MAX) / DEPTH_MAX
-                          ).permute(0, 3, 1, 2) if z.dim() == 4 else z
+            if self.depth_art is not None:
+                from .depth_artifacts import deploy_fill
+
+                zm = torch.nan_to_num(z[..., 0] if z.dim() == 4 else z[:, 0], nan=DEPTH_MAX, posinf=DEPTH_MAX)
+                d["depth"] = deploy_fill(self.depth_art(zm.clamp(0, DEPTH_MAX)))[:, None]
+            else:
+                d["depth"] = (torch.nan_to_num(z, nan=DEPTH_MAX, posinf=DEPTH_MAX).clamp(0, DEPTH_MAX) / DEPTH_MAX
+                              ).permute(0, 3, 1, 2) if z.dim() == 4 else z
         return TensorDict(d, batch_size=[self.num_envs])
 
     def step(self, actions):
@@ -447,6 +540,9 @@ class NavVecEnv:
                 act, m = self.low(self.hist.push(self._low_obs()))
             self.m_est = m
             _, _, term, trunc, _ = self.env.step(act)
+            if self.cn is not None:
+                self.cn.reset((term | trunc).bool())
+                self._c = self.cn()
             f = cs.data.net_forces_w_history.torch[:, :, self.coll_ids].norm(dim=-1).amax(1)
             coll |= (f > 1.0).any(1) & ~done
             new = (term | trunc) & ~done
@@ -455,6 +551,8 @@ class NavVecEnv:
             self.hist.reset(term | trunc)
         succ = done & ns.ended_success
         active = ~done
+        if self.depth_art is not None:
+            self.depth_art.reset(done)
         r = u.scene["robot"].data
         v = r.root_lin_vel_b.torch
         w = r.root_ang_vel_b.torch
@@ -498,7 +596,7 @@ class NavVecEnv:
             log["/nav/fall_step"] = float((done & ~succ & ~tout).sum() / ended)
         # success ends the episode without a terminal state: bootstrap it like a time-out, otherwise the positive
         # visitation/speed terms would teach the robot to avoid the goal
-        extras = {"time_outs": tout | succ, "log": log, "success": succ, "done": done, "timeout": tout}
+        extras = {"time_outs": tout | succ, "log": log, "success": succ, "done": done, "timeout": tout, "collision": coll}
         return self._obs, rew, done.long(), extras
 
     def close(self):

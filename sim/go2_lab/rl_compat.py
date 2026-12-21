@@ -2,7 +2,7 @@
 the lab 5090's older isaaclab_rl without it)."""
 
 
-def make_runner(venv, agent):
+def make_runner(venv, agent, log_dir=None):
     try:
         from isaaclab_rl.rsl_rl import check_rsl_rl_version, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
     except ImportError:
@@ -12,6 +12,6 @@ def make_runner(venv, agent):
         from rsl_rl.runners import OnPolicyRunner
 
         agent = handle_deprecated_rsl_rl_cfg(agent, importlib.metadata.version("rsl-rl-lib"))
-        return OnPolicyRunner(venv, agent.to_dict(), log_dir=None, device=agent.device)
+        return OnPolicyRunner(venv, agent.to_dict(), log_dir=log_dir, device=agent.device)
     agent = handle_deprecated_rsl_rl_cfg(agent, check_rsl_rl_version())
-    return create_rsl_rl_runner(venv, agent)
+    return create_rsl_rl_runner(venv, agent, log_dir=log_dir) if log_dir else create_rsl_rl_runner(venv, agent)

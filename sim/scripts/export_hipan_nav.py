@@ -36,7 +36,9 @@ with torch.no_grad():
         A.append(a[0].numpy())
 meta = dict(source=args.student, teacher=ck.get("teacher"), z_dim=ck["z_dim"], depth_hw=[64, 112], depth_max=DEPTH_MAX,
             depth_fov_deg=[87.0, 58.0], depth_pitch_deg=13.0, c_lo=C_LO, c_hi=C_HI, c_nom=C_NOM, r_arrive=R_ARRIVE,
-            x_layout="low obs 62 (c_prev at 57:62) + goal (x/5, y/5 clipped at 5 m, dist/10) + v_des + est 5")
+            x_layout="low obs 62 (c_prev at 57:62) + goal (x/5, y/5 clipped at 5 m, dist/10) + v_des + est 5",
+            low=ck.get("low"), world=ck.get("world"), artifacts=ck.get("artifacts"), carrot_share=ck.get("carrot_share"),
+            iters=ck.get("iters"))
 Path(args.out).parent.mkdir(parents=True, exist_ok=True)
 np.savez(args.out, meta=json.dumps(meta), test_depth=depth.numpy()[:, 0, 0], test_x=x.numpy()[:, 0],
          test_a=np.array(A), **W)

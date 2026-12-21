@@ -38,7 +38,7 @@ g.num_rows, g.num_cols, g.seed = 4, 6, args.seed
 with launch_simulation(cfg, args):
     import gymnasium as gym
     import torch
-    from isaaclab_rl.rsl_rl import check_rsl_rl_version, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
+    from go2_lab.rl_compat import make_runner
 
     from go2_lab.crouch import body_height
     from go2_lab.hipan_nav import NavVecEnv
@@ -46,8 +46,7 @@ with launch_simulation(cfg, args):
     env = gym.make(TASK, cfg=cfg)
     venv = NavVecEnv(env, args.low, depth=bool(args.student))
     ns, dev, n = venv.ns, venv.device, venv.num_envs
-    agent = handle_deprecated_rsl_rl_cfg(agent, check_rsl_rl_version())
-    runner = create_rsl_rl_runner(venv, agent)
+    runner = make_runner(venv, agent)
     runner.load(args.teacher)
     actor = runner.alg.actor.eval()
     ns.final_only = True
