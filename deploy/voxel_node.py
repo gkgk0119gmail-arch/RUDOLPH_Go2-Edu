@@ -135,9 +135,30 @@ def on_scan(m):
 
 
 def on_path(m):
+    kf = np.array([(p.pose.position.x, p.pose.position.y, p.pose.position.z, yaw_of(p.pose.orientation))
+                   for p in m.poses]).reshape(-1, 4)
     with lock:
-        S["kf"] = np.array([(p.pose.position.x, p.pose.position.y, p.pose.position.z, yaw_of(p.pose.orientation))
-                            for p in m.poses]).reshape(-1, 4)
+        n0 = len(S["kf"])
+        if n0 >= 5 and len(kf) < n0 // 2:      # PGO only grows: a short path = SLAM restarted, new odometry origin
+            S["reset"] = (n0, len(kf))
+        S["kf"] = kf
+
+
+def reset_map():
+    """SLAM restarted (NX 2026-12-21: panel SLAM stop + start in the hallway): the new FAST-LIO starts at (0, 0) where the
+    robot stands now, but the old map is in the old frame -> the robot 'stood' in the explored room, no goal ('nothing
+    reachable left'), and the rebuilt map was a mix of both frames (no scan added for minutes). Start over from here."""
+    global M, DET, LOCK, BUMP, P
+    with lock:
+        n0, n1 = S["reset"]
+        M = V.VoxelMap(min_scans=args.min_scans, max_rays=3000)
+        DET = None if args.no_glass else GlassDetector(i_spike=args.i_spike, dual=False)
+        LOCK, BUMP, P = V.VerticalLock(), BumpDetector(), None
+        odoms.clear()
+        scans.clear()
+        dbgs.clear()
+        S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0)
+    say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
 
 
 def on_dbg(m):
@@ -332,6 +353,9 @@ def terrain_msg():
 
 def decide():
     """Every tick: maybe a new layer and goal."""
+    if S.get("reset"):
+        reset_map()
+        return
     lookups()
     pose = S["pose"]
     if P is None or pose is None:
@@ -357,6 +381,10 @@ def decide():
     pub_ter.publish(ter)
     S["goal"] = None if goal is None else tuple(goal)
     if goal is None:
+        if now - S.get("t_hb", 0.0) > 10.0:            # the 'scans ...' line below only comes with a goal
+            S["t_hb"] = now
+            log.info("no goal: scans %d, blocks %d, nodes %d, layer %.0f ms" % (S["n"], M.n, P.L.N if P.L is not None
+                                                                                 else 0, (t1 - t0) * 1e3))
         S["none_t"] = S["none_t"] or now
         if now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
