@@ -25,7 +25,7 @@
 #     start search <shadow|live>   RUDOLPH 수색 (live = /goal_pose 발행 → 항법이 걸어감). 단서 해석기(rd_parser)가 없으면 먼저 띄움
 #     start voxel <live|shadow> [norec]   복셀 탐사기 (voxel3d: $VOXDIR/voxel_node.py, 평면 모드 + D435i 깊이). live = 경로를
 #                            따라 1 m 앞 점을 /goal_pose 로 5 Hz → 항법(수색 목표 ✓, 경로 계획 ✗)이 걸어감. 2.5D 지형 노드는 끈다.
-#                            기록(rd_vbag → ~/voxel3d_test/bags/explore_<시각>, 원본 라이다 빼고 ~35 MB/분)도 같이 켠다 (norec 이면 안 켬)
+#                            기록(rd_vbag → ~/voxel3d_test/bags/explore_<시각>, 원본 라이다 대신 5 cm 로 줄인 스캔, ~55 MB/분)도 같이 켠다 (norec 이면 안 켬)
 #     switch <모델>          리모컨 L1+L2+R1+R2 전환이 쓸 보행 모델 (deploy/switch_model.txt, 다음 전환부터)
 #     stop <작업>            Ctrl+C 로 정리하며 내림. low 는 stop_hipan_low.sh (안전하게 앉힘)
 #     savemap [이름]         SLAM 맵 저장 (map_accumulator, 없으면 pgo → maps/<이름>.pcd, 이름 없으면 시각)
@@ -196,6 +196,9 @@ start)
     slam)
         has start_sensors.sh && { echo "✗ '센서만' 이 돌고 있습니다 — 먼저 정지하세요 (SLAM 이 센서를 같이 띄웁니다)"; exit 1; }
         has fastlio_mapping && { echo "✗ FAST-LIO 가 이미 돌고 있습니다 (제어판 밖에서 띄운 SLAM) — SLAM 정지 후 다시 시작하세요"; exit 1; }
+        # 12-21 15:18: 로봇이 서서 걷기 정책을 돌리는 중에 SLAM 을 켜자 IMU 초기화가 흔들려 높이가 1 m 에 0.2 m 씩 흐르고
+        #   95 초 뒤 발산 (km 단위). SLAM 은 로봇이 누워 가만히 있을 때만 켠다
+        has hipan_low_node && { echo "✗ 하위 보행이 돌고 있습니다 — '앉히고 종료' 후, 로봇이 누워 가만히 있을 때 SLAM 을 켜세요 (움직이면 SLAM 초기화가 틀어져 발산)"; exit 1; }
         # ★ 루프 클로저(PGO) 항상 켬: 없으면 드리프트 전후 스캔이 그대로 쌓여 지도가 두 겹이 된다 (2026-11-29).
         #   보정된 지도 /pgo/map, 저장 /pgo/save_map. 항법·수색은 FAST-LIO 원본(/Odometry, /cloud_registered)을 그대로 쓴다
         run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=true"
@@ -225,7 +228,12 @@ start)
         # 속도 제한 (2026-11-29: 학생 정책이 v_des 0.3 에도 0.64-1.0 m/s 로 걸어 사람이 뒤로 당기다 두 번 넘어짐)
         vm="${7:-0.5}"; [[ "$vm" =~ ^0?\.[0-9]+$|^1(\.0+)?$ ]] || { echo "✗ 최대 속도 (0~1): $vm"; exit 1; }
         lim="--vx -0.3 $vm --vy 0.25 --wz 0.8 --smooth 0.6"
-        run_in_tmux nav "source env.sh; cd deploy; export OPENBLAS_NUM_THREADS=1; nice -n 5 python3 run_hipan_nav.py $g --v_des $v $pl $lim --live" ;;
+        # 복셀 탐사 중 + /goal_pose 따라가기: voxel3d 쪽 항법 (탐사기 목표가 2 초 끊기면 제자리 서기, SLAM 점프 때 서기)
+        nd="deploy"; ta=""
+        if [ -z "$g" ] && has voxel_node.py && [ -f "$VOXDIR/run_hipan_nav.py" ] && [ -f "$VOXDIR/weights/hipan_nav_student.npz" ]; then
+            nd="$VOXDIR"; ta="--goal_timeout 2"; echo "✓ 복셀 탐사 항법 ($VOXDIR): 목표가 2 초 끊기면 제자리 서기"
+        fi
+        run_in_tmux nav "source env.sh; cd '$nd'; export OPENBLAS_NUM_THREADS=1; nice -n 5 python3 run_hipan_nav.py $g --v_des $v $pl $lim $ta --live" ;;
     terrain)
         has fastlio_mapping || { echo "✗ SLAM(FAST-LIO)이 먼저 돌아야 합니다"; exit 1; }
         run_in_tmux terrain "source env.sh; cd deploy; nice -n 5 python3 terrain_node.py" ;;
@@ -249,7 +257,7 @@ start)
             mkdir -p "$VBAGS"
             tmux kill-session -t rd_vbag 2>/dev/null
             b="explore_$(date +%H%M%S)"
-            tmux new -d -s rd_vbag "source '$ROOT/env.sh'; cd '$VBAGS' && ros2 bag record -o $b /Odometry /pgo/path /tf /tf_static /rudolph/voxel_cloud /rudolph/voxel_path /rudolph/goal /rudolph/status /rudolph/path_odom /rudolph/depth_body /goal_pose /hipan/cmd /hipan/debug; exec bash -l"
+            tmux new -d -s rd_vbag "source '$ROOT/env.sh'; cd '$VBAGS' && ros2 bag record -o $b /Odometry /pgo/path /tf /tf_static /rudolph/voxel_cloud /rudolph/voxel_path /rudolph/goal /rudolph/status /rudolph/path_odom /rudolph/depth_body /rudolph/scan_body /goal_pose /hipan/cmd /hipan/debug; exec bash -l"
             echo "✓ 기록: $VBAGS/$b ($(df -h "$VBAGS" | awk 'NR==2{print $4}') 남음)"
         fi ;;
     esac

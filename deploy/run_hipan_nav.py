@@ -47,6 +47,10 @@ ap.add_argument("--terrain", type=int, default=1,
 # Optional safety envelope, OFF by default: the student is run exactly as trained. (First live run: it asked for
 # 0.9 m/s + yaw / side-step / height / roll changes and the low-level policy lost balance; the fix belongs in training,
 # not here.) If enabled, the clipped / smoothed command is what runs AND what the student sees as its previous command.
+# 12-21 15:18: the explorer went quiet ('nothing reachable', then SLAM diverged) and the nav kept walking to the last
+# point for 3.5 min, turning on the spot as the runaway odometry swung it around. The voxel explorer sends at 5 Hz.
+ap.add_argument("--goal_timeout", type=float, default=0.0,
+                help="drop the goal (stand) when no /goal_pose came for this long [s] (0 = keep it; rviz goals come once)")
 ap.add_argument("--vx", type=float, nargs=2, default=[-0.5, 1.0])
 ap.add_argument("--vy", type=float, default=0.4)
 ap.add_argument("--wz", type=float, default=1.2)
@@ -62,7 +66,8 @@ HI = np.array([args.vx[1], args.vy, args.wz, args.h[1], args.roll], np.float32)
 pol = HipanNavPolicy(args.weights)
 rclpy.init()
 node = rclpy.create_node("hipan_nav")
-S = dict(odom=None, odom_t=0.0, depth=None, depth_t=0.0, depth_stamp=0.0, dbg=None, dbg_t=0.0, K=None, goal=None)
+S = dict(odom=None, odom_t=0.0, depth=None, depth_t=0.0, depth_stamp=0.0, dbg=None, dbg_t=0.0, K=None, goal=None,
+         goal_t=0.0, jump_t=0.0)
 
 
 PL = None
@@ -111,7 +116,11 @@ if args.planner:
 def on_odom(m):
     p, q = m.pose.pose.position, m.pose.pose.orientation
     yaw = np.arctan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-    S["odom"], S["odom_t"] = (p.x, p.y, yaw), time.time()
+    now = time.time()
+    o = S["odom"]
+    if o is not None and now - S["odom_t"] < 0.5 and np.hypot(p.x - o[0], p.y - o[1]) > 1.25 * (now - S["odom_t"]) + 0.1:
+        S["jump_t"] = now                              # faster than the robot can walk: SLAM jumped or ran away
+    S["odom"], S["odom_t"] = (p.x, p.y, yaw), now
     if PL is not None:
         # floor under the robot = body z - the low policy's own base-height estimate (debug est[3])
         h = float(S["dbg"][9]) if S["dbg"] is not None and S["dbg"][9] > 0.05 else None
@@ -143,14 +152,16 @@ def on_info(m):
 
 
 def on_goal(m):
-    S["goal"] = (m.pose.position.x, m.pose.position.y)
+    g0 = S["goal"]
+    S["goal"], S["goal_t"] = (m.pose.position.x, m.pose.position.y), time.time()
     if PL is not None:
         PL.set_goal(S["goal"])
     # no GRU reset on a goal update: in training the goal moves under the running memory (PGCL sub-goals, goal
     # switches); a reset made the student hesitate and jerk at every one of the 267 goal changes of the 11-29 run 2
     # (replay: |dvx| 0.21 vs 0.09 at the change, mean vx over 1 s 0.32 vs 0.46). The memory is still cleared while
     # there is no goal, on stale input and on arrival.
-    node.get_logger().info("new goal from rviz: (%.2f, %.2f)" % S["goal"])
+    if g0 is None or np.hypot(S["goal"][0] - g0[0], S["goal"][1] - g0[1]) > 0.5:   # the explorer's 5 Hz updates: log the jumps
+        node.get_logger().info("new goal: (%.2f, %.2f)" % S["goal"])
 
 
 node.create_subscription(Odometry, "/Odometry", on_odom, 10)
@@ -231,6 +242,15 @@ try:
         next_t += 0.1
         now = time.time()
         ok = (now - S["odom_t"] < 0.4) and (now - S["depth_t"] < 0.4) and (now - S["dbg_t"] < 0.2)
+        if now - S["jump_t"] < 2.0:
+            ok = False
+            if n % 10 == 0:
+                node.get_logger().warn("odometry jumped (SLAM): standing")
+        if args.goal_timeout > 0 and S["goal"] is not None and now - S["goal_t"] > args.goal_timeout:
+            node.get_logger().warn("no goal for %.1f s (explorer quiet): standing until the next one" % (now - S["goal_t"]))
+            S["goal"] = None
+            if PL is not None:
+                PL.set_goal(None)
         low_state = int(S["dbg"][0]) if S["dbg"] is not None else -1
         if not ok or low_state != 3 or S["goal"] is None:
             S["carrot_f"] = None

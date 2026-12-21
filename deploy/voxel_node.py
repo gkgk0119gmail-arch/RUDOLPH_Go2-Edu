@@ -79,6 +79,8 @@ ap.add_argument("--z_mode", choices=("flat", "slam"), default="flat",
                 help="flat: one floor at the feet (z = 0), FAST-LIO z ignored; slam: FAST-LIO z + VerticalLock (floors)")
 ap.add_argument("--depth_hz", type=float, default=3.0, help="D435i depth into the map [Hz] (0 = LiDAR only)")
 ap.add_argument("--depth_topic", default="/camera/depth/image_rect_raw")
+ap.add_argument("--scan_replay", action="store_true",
+                help="take the scans from /rudolph/scan_body (recorded, 5 cm cells, ~70 KB) instead of /cloud_registered_body")
 ap.add_argument("--depth_replay", action="store_true",
                 help="take the depth points from /rudolph/depth_body (recorded, small) instead of the image (bag replay)")
 ap.add_argument("--cam_pitch", type=float, default=0.227, help="camera pitch down [rad] (slam_lio.launch.py base -> camera_link)")
@@ -144,6 +146,32 @@ def on_odom(m):
         if S["pose"] is not None:
             b = to_map((p.x, p.y, p.z))
             S["pose"] = (float(b[0]), float(b[1]), S["pose"][2], math.atan2(R[1, 0], R[0, 0]) + S["T"][3])
+    slam_check(stamp(m), p.x, p.y, p.z)
+
+
+def slam_check(t, x, y, z):
+    """12-21 15:18: SLAM started while the robot stood stepping in place -> FAST-LIO height fell 0.2 m per m walked and
+    the odometry ran away 95 s later (km in minutes). Faster than 2.5 m/s over 1 s = diverged: no more goals (the nav would
+    chase them) until SLAM restarts. Height drift > 0.1 m per m walked is reported every 20 s."""
+    h = S.setdefault("odo_hist", collections.deque(maxlen=200))
+    h.append((t, x, y, z))
+    old = next((q for q in h if t - q[0] <= 1.0), None)
+    if old is not None and t - old[0] > 0.5 and not S.get("slam_bad"):
+        v = math.hypot(x - old[1], y - old[2]) / (t - old[0])
+        if v > 2.5 or abs(z - old[3]) / (t - old[0]) > 1.5:
+            S["slam_bad"], S["path"] = True, None
+            say("SLAM diverged (odometry %.1f m/s): goals stopped. Sit the robot, restart SLAM with it lying still" % v)
+    if S.get("walk_ref") is None:
+        S["walk_ref"] = [t, x, y, z, 0.0, x, y]                    # start t x y z, walked, last counted x y
+    w = S["walk_ref"]
+    step = math.hypot(x - w[5], y - w[6])                          # the body sways ~0.3 m/s with the gait: count 0.3 m steps
+    if step > 0.3:
+        w[4], w[5], w[6] = w[4] + step, x, y
+    if t - w[0] > 20.0:
+        if w[4] > 3.0 and abs(z - w[3]) > 0.1 * w[4] and not S.get("slam_bad"):
+            say("SLAM height drifts %.2f m over %.1f m walked: the SLAM map is tilted; restart SLAM with the robot lying "
+                "still when convenient (the voxel map does not use it)" % (z - w[3], w[4]))
+        S["walk_ref"] = [t, x, y, z, 0.0, x, y]
 
 
 def on_scan(m):
@@ -161,6 +189,12 @@ def on_scan(m):
     ok = np.isfinite(xyz).all(1)
     ok &= ~((np.abs(xyz[:, 0]) < 0.50) & (np.abs(xyz[:, 1]) < 0.30) & (xyz[:, 2] > -0.55) & (xyz[:, 2] < 0.30))
     scans.append((stamp(m), xyz[ok], inten[ok], now))
+    if not args.scan_replay:      # recordable copy of what the map got (the raw cloud is 1.5 MB at 10 Hz): one point per 5 cm
+        q = np.floor(xyz[ok] / 0.05).astype(np.int64) + (1 << 20)
+        _, i = np.unique((q[:, 0] << 42) | (q[:, 1] << 21) | q[:, 2], return_index=True)
+        c = cloud_msg(np.c_[xyz[ok][i], inten[ok][i]])
+        c.header.stamp, c.header.frame_id = m.header.stamp, "body"
+        pub_sbody.publish(c)
 
 
 def on_info(m):
@@ -211,7 +245,7 @@ def reset_map():
         scans.clear()
         dbgs.clear()
         S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
-                 want=None, prog=None, fail=None)
+                 want=None, prog=None, fail=None, slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None)
     say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
 
 
@@ -509,6 +543,9 @@ def plan_step(reached):
             M.trail = [(p[0], p[1], 0.0 if args.z_mode == "flat" else p[2] + LOCK.off - args.imu_above_base - args.base_h)
                        for p in S["kf"]]
             say("loop closure: voxel map rebuilt (%d keyframes)" % len(S["kf"]))
+        if S.get("slam_bad"):
+            S["path"], S["goal"] = None, None
+            return
         P.update_map(M, pose)
         f = S.pop("fail", None)
         if f is not None:
@@ -560,7 +597,7 @@ def carrot():
     """(--live, 5 Hz) pure pursuit on the voxel path: the point --ahead m beyond the robot's nearest path point. The nav
     walks straight at it, so it stays on floor the map has seen (no 2.5D re-plan, no 'heading for the goal directly')."""
     path, pose = S.get("path"), S["pose"]
-    if pub_nav is None or path is None or pose is None or len(path) == 0:
+    if pub_nav is None or path is None or pose is None or len(path) == 0 or S.get("slam_bad"):
         return
     xy = path[:, :2]
     if math.hypot(xy[-1, 0] - pose[0], xy[-1, 1] - pose[1]) < 0.3:      # at the goal: the next plan comes on arrival
@@ -583,7 +620,8 @@ def publish_cloud():
 
 
 node.create_subscription(Odometry, "/Odometry", on_odom, 20)
-node.create_subscription(PointCloud2, "/cloud_registered_body", on_scan, 5)
+node.create_subscription(PointCloud2, "/rudolph/scan_body" if args.scan_replay else "/cloud_registered_body", on_scan, 5)
+pub_sbody = node.create_publisher(PointCloud2, "/rudolph/scan_body", 2)
 node.create_subscription(PathMsg, "/pgo/path", on_path, 2)
 pub_dbody = node.create_publisher(PointCloud2, "/rudolph/depth_body", 2)
 if args.depth_replay:
