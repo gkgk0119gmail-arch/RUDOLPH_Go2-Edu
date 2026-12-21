@@ -18,6 +18,12 @@ out: /rudolph/terrain      OccupancyGrid of the robot's floor, 0.2 m, terrain_no
                            across unknown space itself
 Heights: scans are levelled by the IMU as in terrain_node.py, but z is kept (floors!): FAST-LIO z + VerticalLock.
 """
+import os
+
+# NX 2026-12-21: numpy's BLAS threads spun on all cores (518 % CPU, 1.4 scans/s); 2 threads: 204 %, 1.9 scans/s
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_k, "2")
+
 import argparse
 import collections
 import json
