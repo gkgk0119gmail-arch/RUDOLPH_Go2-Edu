@@ -1003,6 +1003,46 @@ class HipanLowV14EnvCfg(HipanLowV13EnvCfg):
         self.rewards.stair_lateral = RewTerm(func=stair_lateral, weight=-2.0, params={"command_name": "base_velocity"})
 
 
+# --------------------------------------------------------------------------------------------- V15: turning back
+V15_CMD = dict(turn=0.35, wz=(0.5, 1.5), vx=0.25)
+FLAT_TERRAINS = ("flat", "rough", "holes")
+
+
+class TurnPracticeCommand(StraightStairCommand):
+    """StraightStairCommand; on flat / rough / hole columns a share ``turn`` of the commands is a turn in place or on
+    the spot (|wz| 0.5-1.5 rad/s, either side, |vx| <= 0.25 m/s, vy = 0), at whatever body height is commanded."""
+
+    def _resample_command(self, env_ids):
+        super()._resample_command(env_ids)
+        ids = torch.arange(self.num_envs, device=self.device)[env_ids]
+        ids = ids[terrain_kind_mask(self._env, FLAT_TERRAINS)[ids]]
+        ids = ids[torch.rand(len(ids), device=self.device) < V15_CMD["turn"]]
+        k = len(ids)
+        if k == 0:
+            return
+        r = lambda a, b: torch.empty(k, device=self.device).uniform_(a, b)  # noqa: E731
+        sign = torch.where(torch.rand(k, device=self.device) < 0.5, -1.0, 1.0)
+        self.vel_command_b[ids, 0] = r(-V15_CMD["vx"], V15_CMD["vx"])
+        self.vel_command_b[ids, 1] = 0.0
+        self.vel_command_b[ids, 2] = sign * r(*V15_CMD["wz"])
+        self.is_standing_env[ids] = False
+
+
+@configclass
+class HipanLowV15EnvCfg(HipanLowV14EnvCfg):
+    """Fine-tune from teacher_v14 (mirror loss kept): turning back. Teacher v14 learned stairs head-on (corridors
+    down 61 -> 98 %, up 7 -> 93 %) but turned less on the flat: +-1 rad/s at body height 0.12 m 76-79 -> 51-55 % of
+    the command, right turns at 0.28 / 0.36 m 93 / 83 -> 84 / 73 %; its student v14c the same. Changes: 35 % of the
+    commands on flat / rough / hole columns are turns (TurnPracticeCommand), yaw tracking weights x1.5 (track_yaw
+    0.3 -> 0.45, track_yaw_fine 0.3 -> 0.45). Stairs, corridors and the heading reward unchanged."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.commands.base_velocity.class_type = TurnPracticeCommand
+        self.rewards.track_yaw.weight = 0.45
+        self.rewards.track_yaw_fine.weight = 0.45
+
+
 @configclass
 class HipanLowEnvCfg_PLAY(HipanLowEnvCfg):
     def __post_init__(self):
