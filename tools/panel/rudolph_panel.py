@@ -38,8 +38,8 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveI
 JOBS = [("sensors", "센서만"), ("slam", "SLAM"), ("low", "하위 보행"), ("nav", "항법"), ("search", "수색"),
         ("voxel", "복셀 탐사")]
 LOW_INFO = {                                                             # walking models, newest first
-    "v14c": "12-21 계단 정면 시험용. 시뮬: 벽 사이 계단 내려가기 98 %, 16 cm 오르기 ~55 %. 회전은 v13c 보다 약함, 계단에서 멈추면 가끔 넘어짐 → 계단 앞에서 정렬 후 직진만, 계단 위에서 멈추지 말 것",
-    "v13c": "12-21 실로봇 평지·경사로 탐사 잘 걸음 (지금 쓰는 것). 좁은 16.5 cm 계단은 비스듬히 올라 벽에 걸려 넘어짐 → 계단 금지",
+    "v14c": "12-21 저녁부터 기본. 계단 정면 학습: 시뮬 벽 사이 계단 내려가기 98 %, 16 cm 오르기 ~55 %. 회전은 v13c 보다 조금 느림, 계단 위에서 멈추면 가끔 넘어짐 → 계단 앞에서 정렬 후 직진만",
+    "v13c": "12-21 실로봇 평지·경사로 탐사 잘 걸음 (v14c 이전 기본). 좁은 16.5 cm 계단은 비스듬히 올라 벽에 걸려 넘어짐 → 계단 금지",
     "v11c": "12-20 시험용, v13c 로 대체",
     "v8dc": "12-19 실로봇에서 16 cm 계단에 올렸다가 넘어짐. 회전이 약함. 계단 금지",
     "v8c": "12-18. v8dc 보다 속도·회전이 정확, 계단·경사로는 약함",
@@ -237,7 +237,7 @@ class Panel(QMainWindow):
         self.low_model = QComboBox()
         self.low_model.setEditable(True)
         self.low_model.addItems(LOW_ORDER)                  # replaced by the models found on the NX (status low_models)
-        self.low_model.setCurrentText("v13c")               # 12-21: flat floor + ramps fine on the robot
+        self.low_model.setCurrentText("v14c")               # 12-21 evening: stairs head-on, default from now
         self.low_model.setToolTip("\n".join("%s: %s" % kv for kv in LOW_INFO.items())
                                   + "\n목록 = NX 의 deploy/weights/hipan_low_student_<이름>.bin")
         self.low_src = QComboBox()
