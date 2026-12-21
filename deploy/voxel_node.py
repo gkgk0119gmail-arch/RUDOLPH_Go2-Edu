@@ -69,8 +69,8 @@ ap.add_argument("--carrot_los", type=int, default=1,
                      "traversable columns (no corner cutting)")
 ap.add_argument("--forgive_s", type=float, default=20.0,
                 help="(--live) nothing reachable this long while goals are given up -> try them again (0 = wait them out)")
-ap.add_argument("--carrot_min", type=float, default=0.4,
-                help="never send a carrot nearer than this [m] (the nav stands and clears its memory on 'ARRIVED' < 0.25 m)")
+ap.add_argument("--carrot_min", type=float, default=0.45,
+                help="never send a carrot nearer than this [m] (the nav stands and clears its memory on 'ARRIVED' < 0.35 m)")
 ap.add_argument("--recover", type=float, default=3.0,
                 help="(--live) walking command but no motion for this long [s] -> walk 1 m back along the own trail, then "
                      "replan; twice for one goal -> give it up (0 = off)")
@@ -102,6 +102,12 @@ ap.add_argument("--parser", default="http://127.0.0.1:8080")
 # support nodes but 2-6 reachable from the robot ('nothing reachable left'). The D435i fills the floor 0.3-3 m ahead.
 # replayed 12-21 room walk: FAST-LIO z +0.02 -> -0.60 m over ~5 m of flat floor (an ~8 deg attitude error?): one floor
 # became supports 0.2-0.4 m apart, cut by h_up -> 2-6 reachable nodes. flat: z from the Go2 IMU + the walker's height only
+ap.add_argument("--disp_frame", default="level",
+                help="frame of the published maps / goals: 'level' (deploy/level_tf.py: SLAM map levelled by the Go2 IMU, "
+                     "z = 0 on the floor; NX 12-21 20:28 the SLAM map was 8 deg off) when its TF exists, else 'map'")
+ap.add_argument("--arrive", type=float, default=0.8,
+                help="the goal counts as reached this near (xy) [m] (0.5 before 12-21: the robot stopped next to goals "
+                     "the map never called reached)")
 ap.add_argument("--z_mode", choices=("flat", "slam"), default="flat",
                 help="flat: one floor at the feet (z = 0), FAST-LIO z ignored; slam: FAST-LIO z + VerticalLock (floors)")
 ap.add_argument("--depth_hz", type=float, default=3.0, help="D435i depth into the map [Hz] (0 = LiDAR only)")
@@ -321,12 +327,32 @@ def to_odom(x, y):
     return c * (x - tx) + s * (y - ty), -s * (x - tx) + c * (y - ty)
 
 
+def dframe():
+    return args.disp_frame if S.get("lvl") else "map"
+
+
+def floor_z(ox, oy):
+    """z of the floor (level z = 0) at odometry x, y: goal arrows on the floor in RViz; the nav only uses x, y."""
+    lv = S.get("lvl")
+    if not lv:
+        return 0.0
+    r, tz = lv
+    return -(r[0] * ox + r[1] * oy + tz) / r[2] if abs(r[2]) > 0.5 else 0.0
+
+
 def lookups():
     try:
         tr = tf_buf.lookup_transform("map", args.odom_frame, rclpy.time.Time()).transform
         S["T"] = (tr.translation.x, tr.translation.y, tr.translation.z, yaw_of(tr.rotation))
     except Exception:  # noqa: BLE001  (no PGO yet: identity)
         pass
+    try:                                       # level_tf.py: z of the floor at an odometry x, y (display only)
+        tr = tf_buf.lookup_transform(args.disp_frame, args.odom_frame, rclpy.time.Time()).transform
+        q = tr.rotation
+        r2 = (2 * (q.x * q.z - q.w * q.y), 2 * (q.y * q.z + q.w * q.x), 1 - 2 * (q.x * q.x + q.y * q.y))
+        S["lvl"] = (r2, tr.translation.z)
+    except Exception:  # noqa: BLE001
+        S["lvl"] = None
     if S["lidar"] is None:
         try:
             t = tf_buf.lookup_transform("body", "hesai_lidar", rclpy.time.Time()).transform.translation
@@ -391,7 +417,7 @@ def work():
             else:
                 DET.process(M, pts, inten, ring.astype(np.int64), az, np.zeros(len(pts), int), org, zf, kf, kp)
             if P is None:
-                P = VoxelPlanner(Belief3D(pose[:2], zf, args.start_floor, n_unclued=args.n_unclued),
+                P = VoxelPlanner(Belief3D(pose[:2], zf, args.start_floor, n_unclued=args.n_unclued), arrive=args.arrive,
                                  layer_kw=dict(h_up=args.h_up, h_down=args.h_up, max_slope_deg=args.max_slope,
                                                boundary_w=args.boundary_w, boundary_l=args.boundary_l,
                                                v_creep=args.creep_v if args.creep_v > 0 else None))
@@ -487,7 +513,7 @@ def pose_msg(frame, x, y, z, yaw):
 
 def cloud_msg(pts):
     m = PointCloud2()
-    m.header.frame_id, m.header.stamp = "map", node.get_clock().now().to_msg()
+    m.header.frame_id, m.header.stamp = dframe(), node.get_clock().now().to_msg()
     m.height, m.width = 1, len(pts)
     m.fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
                 for i, n in enumerate(("x", "y", "z", "intensity"))]
@@ -512,7 +538,7 @@ def terrain_msg():
     g[k == 1] = 100
     w = P.win
     m = OccupancyGrid()
-    m.header.frame_id, m.header.stamp = "map", node.get_clock().now().to_msg()
+    m.header.frame_id, m.header.stamp = dframe(), node.get_clock().now().to_msg()
     sub = g[w[0], w[1]].T                                   # row = y
     m.info.resolution, m.info.width, m.info.height = 0.2, int(sub.shape[1]), int(sub.shape[0])
     m.info.origin.position.x = float((w[0].start + b.g0[0]) * 0.2)
@@ -696,16 +722,17 @@ def plan_step(reached):
         return
     S["none_t"], S["done"] = None, False
     yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
-    pub_goal.publish(pose_msg("map", goal[0], goal[1], goal[2], yaw))
+    pub_goal.publish(pose_msg(dframe(), goal[0], goal[1], goal[2], yaw))
     pm = PathMsg()
-    pm.header.frame_id, pm.header.stamp = "map", node.get_clock().now().to_msg()
-    pm.poses = [pose_msg("map", p[0], p[1], p[2] + 0.05, 0.0) for p in path]
+    pm.header.frame_id, pm.header.stamp = dframe(), node.get_clock().now().to_msg()
+    pm.poses = [pose_msg(dframe(), p[0], p[1], p[2] + 0.05, 0.0) for p in path]
     pub_path.publish(pm)
     po = PathMsg()                                                    # for run_hipan_nav.py --stairs: odometry frame, z = floor
     po.header.frame_id, po.header.stamp = args.odom_frame, pm.header.stamp
     for p in path:
         ox, oy = to_odom(p[0], p[1])
-        po.poses.append(pose_msg(args.odom_frame, ox, oy, float(p[2]) - S["T"][2], 0.0))
+        po.poses.append(pose_msg(args.odom_frame, ox, oy, float(p[2]) + floor_z(ox, oy) if S.get("lvl") else
+                                 float(p[2]) - S["T"][2], 0.0))
     pub_podom.publish(po)
     S["n_dec"] = S.get("n_dec", 0) + 1
     if S["n_dec"] % 5 == 1:
@@ -732,7 +759,7 @@ def carrot():
         else:
             ox, oy = to_odom(bx, by)
             (pub_back if args.backout else pub_nav).publish(
-                pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(by - pose[1], bx - pose[0]) - S["T"][3]))
+                pose_msg(args.odom_frame, ox, oy, floor_z(ox, oy), math.atan2(by - pose[1], bx - pose[0]) - S["T"][3]))
             return
     if path is None or len(path) == 0:
         return
@@ -751,7 +778,7 @@ def carrot():
     q = xy[k]
     S["carrot_xy"] = (float(q[0]), float(q[1]))
     ox, oy = to_odom(q[0], q[1])
-    pub_nav.publish(pose_msg(args.odom_frame, ox, oy, 0.0, math.atan2(q[1] - pose[1], q[0] - pose[0]) - S["T"][3]))
+    pub_nav.publish(pose_msg(args.odom_frame, ox, oy, floor_z(ox, oy), math.atan2(q[1] - pose[1], q[0] - pose[0]) - S["T"][3]))
 
 
 def publish_cloud():

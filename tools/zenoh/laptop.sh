@@ -58,6 +58,12 @@ if [ -z "$VIEW" ]; then
     case "$st" in *fastlio=1*|*slam=1*) VIEW=slam ;; *) VIEW=sensors ;; esac
 fi
 if [ "$VIEW" = slam ]; then RVIZ="$HERE/laptop.rviz"; FF=camera_init; else RVIZ="$HERE/laptop_sensors.rviz"; FF=hesai_lidar; fi
+# 12-21: SLAM 지도는 시작 자세 기준이라 8° 기울어 있었다 → NX level_tf.py 가 Go2 IMU 중력으로 TF level -> map 을 낸다.
+#   돌고 있으면 Fixed Frame 을 level 로 (지도 수평, 바닥 z = 0, 탐사기 목표 화살표가 바닥 위). '2D Goal Pose' 는 항법이 camera_init 으로 바꾼다
+if [ "$VIEW" = slam ] && case "${st:-}" in *level=1*) true ;; *) false ;; esac; then
+    T="${TMPDIR:-/tmp}/rudolph_laptop_level.rviz"
+    sed 's/^\(\s*Fixed Frame:\s*\)camera_init\s*$/\1level/' "$RVIZ" > "$T" && RVIZ="$T" && FF=level
+fi
 
 LP=""
 cleanup () { [ -n "$LP" ] && kill -TERM -- "-$LP" 2>/dev/null; }

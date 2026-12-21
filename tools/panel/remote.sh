@@ -84,6 +84,7 @@ pat_of () {
         search)  echo 'rudolph_search.py' ;;
         terrain) echo 'terrain_node.py' ;;
         voxel)   echo 'voxel_node.py' ;;
+        level)   echo 'level_tf.py' ;;
     esac
 }
 
@@ -147,6 +148,7 @@ status)
     flag search_live 'rudolph_search.py --live'
     flag voxel_live 'voxel_node.py --live'
     flag vbag 'bag record -o explore_'
+    flag level 'level_tf.py'
     flag parser    'rudolph_parser_8b'
     # 보행 노드 인자에서 모델·명령 출처
     w=""; src=""
@@ -204,6 +206,10 @@ start)
         run_in_tmux slam "./slam_mapping.sh --with-realsense-sim rviz:=false pgo:=true"
         # 공유 2.5D 지형 (deploy/terrain_node.py → /rudolph/terrain): 경로 계획·수색이 같이 쓴다. FAST-LIO 가 뜬 뒤
         #   복셀 탐사가 돌고 있으면 띄우지 않는다 (2.5D 안 씀, NX CPU)
+        # 수평 기준 (12-21): FAST-LIO 지도는 시작 자세 기준이라 8° 기울어 있었다 → Go2 IMU 중력으로 TF level -> map.
+        #   RViz Fixed Frame 'level', 복셀 탐사기 지도·목표도 level 에 (바닥 z = 0)
+        [ -f "$VOXDIR/level_tf.py" ] && ! has level_tf.py && \
+            run_in_tmux level "source env.sh; cd '$VOXDIR'; sleep 6; nice -n 5 python3 level_tf.py"
         has terrain_node.py || has voxel_node.py || run_in_tmux terrain "source env.sh; cd deploy; sleep 8; nice -n 5 python3 terrain_node.py" ;;
     low)
         m="${3:-v6c}"; s="${4:-remote}"
@@ -268,8 +274,9 @@ stop)
     low)
         # ★ kill 금지: 노드가 스스로 서기 → 앉기 → 종료
         "$ROOT/deploy/stop_hipan_low.sh" ;;
-    sensors|slam|nav|search|terrain|voxel)
+    sensors|slam|nav|search|terrain|voxel|level)
         [ "$job" = slam ] && "$0" stop terrain >/dev/null 2>&1   # 지형은 SLAM 과 같이 내린다
+        [ "$job" = slam ] && "$0" stop level >/dev/null 2>&1     # 수평 기준도
         if [ "$job" = voxel ] && tmux has-session -t rd_vbag 2>/dev/null; then   # 기록도 같이 (Ctrl+C = 파일 마무리)
             tmux send-keys -t rd_vbag C-c; echo "✓ 기록 정지: $(ls -t "$VBAGS" 2>/dev/null | head -1)"
         fi

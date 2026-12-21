@@ -7,7 +7,7 @@ RealSense depth 848x480 (start_slam_sim.sh).
     python3 run_hipan_nav.py --goal 3 0 --live       # LIVE: publishes /hipan/cmd
     --goal X Y : metres in the robot's frame at start (x forward, y left). Or click "2D Goal Pose" in rviz (/goal_pose,
                  frame camera_init) at any time.
-Stops (stand command) on arrival (0.25 m), stale odometry / depth / low-level state, or Ctrl+C.
+Stops (stand command) on arrival (--arrive, 0.35 m), stale odometry / depth / low-level state, or Ctrl+C.
 """
 import argparse
 import json
@@ -54,6 +54,7 @@ ap.add_argument("--goal_timeout", type=float, default=0.0,
 # voxel explorer (voxel_node.py --backout 1): /rudolph/backout at 5 Hz while it wants the robot ~1 m back along its own
 # trail (wedged between chair legs, or standing at a door frame). Stepping backward needs no turn, which a wedged robot
 # cannot do; the walker was trained on vx -0.6..-0.2. The policy is bypassed while it lasts.
+ap.add_argument("--arrive", type=float, default=0.35, help="stand and drop the goal this near [m] (0.25 before 12-21)")
 ap.add_argument("--backout_v", type=float, default=0.25, help="backward speed for /rudolph/backout [m/s] (0 = ignore it)")
 ap.add_argument("--vx", type=float, nargs=2, default=[-0.5, 1.0])
 ap.add_argument("--vy", type=float, default=0.4)
@@ -155,9 +156,35 @@ def on_info(m):
         S["K"] = (list(m.k), m.width, m.height)
 
 
+from tf2_ros import Buffer as _GBuf, TransformListener as _GLis  # noqa: E402
+
+GTF = _GBuf()
+_GLis(GTF, node)
+
+
+def goal_xy(m):
+    """Goal in the odometry frame (camera_init). RViz '2D Goal Pose' comes in the Fixed Frame: 'level' since 12-21
+    (deploy/level_tf.py, SLAM map levelled by the Go2 IMU), 'map' with PGO; the voxel explorer sends camera_init."""
+    p, f = m.pose.position, m.header.frame_id
+    if f in ("", "camera_init"):
+        return p.x, p.y
+    try:
+        tr = GTF.lookup_transform("camera_init", f, rclpy.time.Time()).transform
+    except Exception as e:  # noqa: BLE001
+        node.get_logger().warn("goal in frame '%s' but no TF to camera_init (%s): used as is" % (f, e))
+        return p.x, p.y
+    q, t = tr.rotation, tr.translation
+    w, x, y, z = q.w, q.x, q.y, q.z
+    R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                  [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                  [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+    v = R @ np.array([p.x, p.y, p.z]) + np.array([t.x, t.y, t.z])
+    return float(v[0]), float(v[1])
+
+
 def on_goal(m):
     g0 = S["goal"]
-    S["goal"], S["goal_t"] = (m.pose.position.x, m.pose.position.y), time.time()
+    S["goal"], S["goal_t"] = goal_xy(m), time.time()
     if PL is not None:
         PL.set_goal(S["goal"])
     # no GRU reset on a goal update: in training the goal moves under the running memory (PGCL sub-goals, goal
@@ -308,7 +335,7 @@ try:
                 node.get_logger().warn("no path (%s, %d fails): heading for the goal directly" % (
                     "stale %.1fs" % age if np.isfinite(age) else "none yet", PL.fails))
         gf, _ = goal_feature(tgt[0], tgt[1], px, py, yaw)
-        if dist < 0.25:
+        if dist < args.arrive:
             node.get_logger().info("ARRIVED (%.2f m)" % dist)
             S["goal"] = None
             if PL is not None:

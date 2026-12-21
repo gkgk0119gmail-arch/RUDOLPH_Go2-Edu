@@ -325,8 +325,8 @@ class VoxelPlanner:
     def arrived(self, pose, goal):
         """On stairs the next step shows only from close by: go right up to the goal there."""
         off = abs(goal[2] - min(self.b.levels.z.values(), key=lambda z: abs(z - goal[2]))) > 0.25
-        return math.hypot(goal[0] - pose[0], goal[1] - pose[1]) < (0.2 if off else self.arrive) and \
-            abs(goal[2] - pose[2]) < (0.25 if off else 0.5)
+        return math.hypot(goal[0] - pose[0], goal[1] - pose[1]) < (min(0.35, self.arrive) if off else self.arrive) and \
+            abs(goal[2] - pose[2]) < (0.35 if off else 0.6)
 
     def give_up(self, goal, t):
         """Walking brought the robot no closer (clutter the map calls open: chair legs, a gap too narrow for the body):
