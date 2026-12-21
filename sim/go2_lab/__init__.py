@@ -28,6 +28,7 @@ _TASKS = {
     "Go2-HiPAN-Low-V11": ("hipan_low:HipanLowV11EnvCfg", "hipan_low:HipanLowPPORunnerCfg"),
     "Go2-HiPAN-Low-V12": ("hipan_low:HipanLowV11EnvCfg", "hipan_low:HipanLowSymPPORunnerCfg"),  # v11 + mirror loss
     "Go2-HiPAN-Low-V13": ("hipan_low:HipanLowV13EnvCfg", "hipan_low:HipanLowSymPPORunnerCfg"),
+    "Go2-HiPAN-Low-V14": ("hipan_low:HipanLowV14EnvCfg", "hipan_low:HipanLowSymPPORunnerCfg"),  # stairs head-on
     "Go2-HiPAN-Low-Play": ("hipan_low:HipanLowEnvCfg_PLAY", "hipan_low:HipanLowPPORunnerCfg"),
     "Go2-HiPAN-Nav": ("hipan_nav:HipanNavEnvCfg", "hipan_nav:HipanNavPPORunnerCfg"),
     "Go2-HiPAN-Nav-Depth": ("hipan_nav:HipanNavEnvCfg_DEPTH", "hipan_nav:HipanNavPPORunnerCfg"),

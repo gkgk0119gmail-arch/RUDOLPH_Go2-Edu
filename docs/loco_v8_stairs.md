@@ -187,3 +187,32 @@ but turned diagonally across the flight (stair sections show pitch -20 to -31 de
 side step met the wall; one foot on the ground, roll 24 -> 56 deg, motors cut, rolled over (no damage reported).
 To do in training: stairs between walls (flight barely wider than the robot), and a reward for keeping the heading along the flight.
 Until then: flat-floor exploration with v13c, no stairs.
+
+### v14: stairs head-on, also between walls (2026-12-21, training)
+New test, `scripts/eval_stairs_hipan_low.py --corridor --yaw0 15`: straight flights between two walls
+(`sim/go2_lab/stair_corridor.py`), 9 steps + landing, tread 0.28 m, risers 0.14 / 0.16 / 0.18 m, widths 0.9 / 1.2 m, start
+heading random within +-15 deg, 0.5 m/s straight, 20 ms. Mean over the 6 cases per direction:
+
+| | up: finished / fell | down: finished / fell | turned > 20 deg off the flight, up / down | trunk < 0.25 m from a wall, up / down |
+|---|---|---|---|---|
+| teacher v13 | 7 / 92 % | 61 / 39 % | 91 / 91 % | 75 / 63 % |
+| v13c | 7 / 93 % | 1 / 99 % | 41 / 99 % | 39 / 36 % |
+| v13c, start heading exactly along the flight | 6 / 94 % | 1 / 99 % | 35 / 99 % | 32 / 17 % |
+
+This is the robot's fault from 12-21 in simulation: going down, every v13c robot turns more than 20 deg off the flight. On the
+open pyramids it does not show as a failure: with the same +-15 deg start, v13c still "descends" 0.14 / 0.16 m 97 / 93 %, but its
+mean heading error is 107-109 deg (it turns away, often round to another face of the pyramid). Nothing in the training asked for
+the flight's direction, and the teacher has never seen a wall in its height map.
+
+`HipanLowV14EnvCfg` (`Go2-HiPAN-Low-V14`, from teacher v13, mirror loss kept):
+- terrain: 4 of 20 columns are walled straight flights, 0.75-1.4 m wide, tread 0.26-0.31 m, risers 0.06-0.20 m, half going
+  up (start at the bottom landing), half down (start on the top landing); start on the corridor's axis facing along it
+  +-20 deg. Open pyramid stairs 6 -> 4 columns; flat, rough, holes, ramps unchanged.
+- commands on stairs: 85 % (corridors 95 %) walk along the body axis, 70 % of those exactly straight (vy = wz = 0), as the
+  remote or the stair planner give them; stop-and-go stays.
+- reward `stair_heading` (0.6): exp(-e^2 / 0.1), e = heading error to the flight's axis (corridor: its length; pyramid: the
+  face the robot is on; facing up or down both count), only while the command is exactly straight. Penalty `stair_lateral`
+  (-2.0): squared sideways speed error on stairs. Hitting a wall with a leg already ends in the -10 collision term.
+- 1500 iterations, then student v14c (from v13c, `--mirror --stop_weight 3`, 2500 iterations) and map student v14p (from
+  v13p); the queue also runs the corridor test for the teacher and both students. `scripts/check_v14_task.py` checks that
+  the corridor columns are found and start on the axis.

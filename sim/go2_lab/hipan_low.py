@@ -589,7 +589,9 @@ class HipanLowV7EnvCfg(HipanLowV6EnvCfg):
 
 
 # --------------------------------------------------------------------------------------------- V8: building stairs + ramps
-STAIR_TERRAINS = ("stairs_down", "stairs_up", "stairs_down_n", "stairs_up_n")
+PYRAMID_STAIRS = ("stairs_down", "stairs_up", "stairs_down_n", "stairs_up_n")
+CORRIDOR_TERRAINS = ("corr_down", "corr_up")  # V14: straight flights between walls (go2_lab/stair_corridor.py)
+STAIR_TERRAINS = PYRAMID_STAIRS + CORRIDOR_TERRAINS  # names absent from a config's terrain mix match nothing
 SLOPE_TERRAINS = ("slope", "slope_inv")
 # command shaping on stair / ramp columns: share of straight-walking commands, min body height, max |roll|
 V8_CMD = dict(straight=0.7, stairs_h_min=0.25, slope_h_min=0.18, stairs_roll_max=0.1, slope_roll_max=0.2)
@@ -879,6 +881,126 @@ class HipanLowV13EnvCfg(HipanLowV11EnvCfg):
             "command_name": "base_velocity", "scale": 0.02})
         self.rewards.track_yaw_fine = RewTerm(func=fine_tracking, weight=0.3, params={
             "command_name": "base_velocity", "scale": 0.06, "yaw": True})
+
+
+# --------------------------------------------------------------------------------------------- V14: stairs head-on
+V14_CMD = dict(straight=0.85, straight_corr=0.95, pure=0.7, corr_x=0.3, corr_y=0.1, corr_yaw=0.35)
+
+
+def v14_sub_terrains():
+    """v8 mix with fewer open pyramids and narrow walled flights (20 columns: 2 x corr_down, 2 x corr_up)."""
+    from .stair_corridor import StairCorridorTerrainCfg
+
+    t = v8_sub_terrains()
+    for k, p in (("stairs_down", 0.10), ("stairs_up", 0.10), ("stairs_down_n", 0.05), ("stairs_up_n", 0.05)):
+        t[k].proportion = p
+    t["corr_down"] = StairCorridorTerrainCfg(proportion=0.10, step_height_range=(0.06, 0.20))
+    t["corr_up"] = StairCorridorTerrainCfg(proportion=0.10, step_height_range=(0.06, 0.20), inverted=True)
+    return t
+
+
+class StraightStairCommand(StopGoVelocityCommand):
+    """StopGoVelocityCommand; on stair columns most walking commands are along the body axis (pyramids 85 %, corridors
+    95 %), and 70 % of those are exactly straight (vy = wz = 0) as given by the remote or the stair planner: that is
+    when ``stair_heading`` pays for keeping the body on the flight's axis."""
+
+    def _resample_command(self, env_ids):
+        super()._resample_command(env_ids)
+        ids = torch.arange(self.num_envs, device=self.device)[env_ids]
+        ids = ids[terrain_kind_mask(self._env, STAIR_TERRAINS)[ids]]
+        if len(ids) == 0:
+            return
+        corr = terrain_kind_mask(self._env, CORRIDOR_TERRAINS)[ids]
+        p = V14_CMD["straight"] + (V14_CMD["straight_corr"] - V14_CMD["straight"]) * corr.float()
+        ids = ids[torch.rand(len(ids), device=self.device) < p]
+        k = len(ids)
+        if k == 0:
+            return
+        r = lambda a, b: torch.empty(k, device=self.device).uniform_(a, b)  # noqa: E731
+        back = torch.rand(k, device=self.device) < 0.25
+        pure = torch.rand(k, device=self.device) < V14_CMD["pure"]
+        self.vel_command_b[ids, 0] = torch.where(back, r(-0.6, -0.2), r(0.2, 1.0))
+        self.vel_command_b[ids, 1] = torch.where(pure, torch.zeros(k, device=self.device), r(-0.15, 0.15))
+        self.vel_command_b[ids, 2] = torch.where(pure, torch.zeros(k, device=self.device), r(-0.3, 0.3))
+
+
+class ResetRootCorridor(mdp.reset_root_state_uniform):
+    """reset_root_state_uniform; on corridor columns the robot starts in the middle of the landing (|dy| <= 0.1 m,
+    |dx| <= 0.3 m) facing along the flight (+x or -x, +-20 deg), not inside a wall."""
+
+    def __call__(self, env, env_ids, pose_range, velocity_range, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
+        from isaaclab.utils import math as math_utils
+
+        asset = env.scene[asset_cfg.name]
+        pose0 = asset.data.default_root_pose.torch[env_ids]
+        vel0 = asset.data.default_root_vel.torch[env_ids]
+        k = len(pose0)
+        rs = math_utils.sample_uniform(self._pose_ranges[:, 0], self._pose_ranges[:, 1], (k, 6), device=asset.device)
+        ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+        c = terrain_kind_mask(env, CORRIDOR_TERRAINS)[ids]
+        if c.any():
+            m = int(c.sum())
+            u = lambda a: torch.empty(m, device=asset.device).uniform_(-a, a)  # noqa: E731
+            rs[c, 0], rs[c, 1] = u(V14_CMD["corr_x"]), u(V14_CMD["corr_y"])
+            flip = (torch.rand(m, device=asset.device) < 0.5).float() * torch.pi
+            rs[c, 5] = flip + u(V14_CMD["corr_yaw"])
+        pos = pose0[:, 0:3] + env.scene.env_origins[env_ids] + rs[:, 0:3]
+        quat = math_utils.quat_mul(pose0[:, 3:7], math_utils.quat_from_euler_xyz(rs[:, 3], rs[:, 4], rs[:, 5]))
+        rv = math_utils.sample_uniform(self._velocity_ranges[:, 0], self._velocity_ranges[:, 1], (k, 6),
+                                       device=asset.device)
+        asset.write_root_pose_to_sim_index(root_pose=torch.cat([pos, quat], dim=-1), env_ids=env_ids)
+        asset.write_root_velocity_to_sim_index(root_velocity=vel0 + rv, env_ids=env_ids)
+
+
+def stair_axis_error(env) -> tuple[torch.Tensor, torch.Tensor]:
+    """(heading error to the flight's axis in [-pi/2, pi/2] (facing up or down the flight are both aligned), on a flight).
+    Corridors: the axis is the tile's x axis. Pyramids: x or y, whichever face the robot stands on (|dx| vs |dy| from the
+    tile centre); not on the central platform or outside the robot's own tile."""
+    d = env.scene["robot"].data
+    _, _, yaw = euler_xyz_from_quat(d.root_quat_w.torch)
+    rel = d.root_pos_w.torch[:, :2] - env.scene.env_origins[:, :2]
+    corr = terrain_kind_mask(env, CORRIDOR_TERRAINS)
+    pyr = terrain_kind_mask(env, PYRAMID_STAIRS)
+    axis = (~(corr | (rel[:, 0].abs() >= rel[:, 1].abs()))).float() * (torch.pi / 2)
+    a = 2.0 * (yaw - axis)
+    e = 0.5 * torch.atan2(torch.sin(a), torch.cos(a))
+    r = rel.abs().amax(1)
+    on = corr | (pyr & (r > 0.75) & (r < 4.0))
+    return e, on
+
+
+def stair_heading(env, command_name, scale: float = 0.1):
+    """Reward exp(-e^2 / scale), e = heading error to the flight's axis, while the command walks exactly straight
+    (vy = wz = 0, |v| > 0.1) on a stair column. scale 0.1: 10 deg -> 0.74, 20 deg -> 0.30, 45 deg -> 0."""
+    cmd = env.command_manager.get_command(command_name)
+    e, on = stair_axis_error(env)
+    on = on & (cmd[:, 2].abs() < 0.05) & (cmd[:, 1].abs() < 0.05) & (cmd[:, 0].abs() > 0.1)
+    return torch.exp(-e.square() / scale) * on.float()
+
+
+def stair_lateral(env, command_name):
+    """Penalty: squared sideways speed error (body frame) on stair columns: crabbing into a side wall."""
+    cmd = env.command_manager.get_command(command_name)
+    vy = env.scene["robot"].data.root_lin_vel_b.torch[:, 1]
+    return (vy - cmd[:, 1]).square() * terrain_kind_mask(env, STAIR_TERRAINS).float()
+
+
+@configclass
+class HipanLowV14EnvCfg(HipanLowV13EnvCfg):
+    """Fine-tune from teacher_v13 (mirror loss kept): stairs head-on. Real Go2 2026-12-21: v13c walked up / down a narrow
+    ~16.5 cm staircase diagonally and rolled over against the side wall; on open pyramid stairs a diagonal line costs
+    nothing. Changes: 4 of 20 terrain columns are walled straight flights 0.75-1.4 m wide (risers 0.06-0.20 m, up and
+    down), pyramid stairs 6 -> 4 columns; straight commands on stairs (70 % with vy = wz = 0); reward for keeping the
+    heading on the flight's axis while commanded straight (weight 0.6); penalty on sideways speed on stairs (-2.0)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator.sub_terrains = v14_sub_terrains()
+        self.commands.base_velocity.class_type = StraightStairCommand
+        self.events.reset_base.func = ResetRootCorridor
+        self.rewards.stair_heading = RewTerm(func=stair_heading, weight=0.6, params={
+            "command_name": "base_velocity", "scale": 0.1})
+        self.rewards.stair_lateral = RewTerm(func=stair_lateral, weight=-2.0, params={"command_name": "base_velocity"})
 
 
 @configclass

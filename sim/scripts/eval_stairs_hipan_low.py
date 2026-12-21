@@ -14,6 +14,11 @@ Per case: success (walked >= 3.7 m out, i.e. past the last step / ramp end, with
 contact before the goal), progress (m, mean), stumbles per robot (onsets of a foot whose
 horizontal contact force > 4x its vertical force: toe against a riser / nosing), shank / thigh hits per robot, time to
 3.7 m (s, successes only), height error on the course.
+2026-12-21 (v14, stairs head-on): heading error to the flight's axis on every case (mean |yaw| in deg while walking,
+share of robots that turned > 20 / 30 deg off the axis, |yaw| at the goal / end); ``--yaw0 D`` starts every robot at a
+random yaw in +-D deg (does it turn onto the axis?); ``--corridor``: narrow walled straight flights instead
+(go2_lab/stair_corridor.py, corr_<up|down>_<riser>_<width>, tread 0.28 m) with ``wall`` = share of robots whose trunk
+came within 0.25 m of a side wall.
 """
 import argparse
 import json
@@ -49,6 +54,10 @@ ap.add_argument("--approach", action="store_true", help="3.1 m landing (walk 1.5
                 "goal 4.5 m: a map built by the robot's own sensors needs to see the stair first")
 ap.add_argument("--cases", default="", help="regex: only these cases")
 ap.add_argument("--goal", type=float, default=3.7)
+ap.add_argument("--corridor", action="store_true", help="narrow walled straight flights instead of pyramids / ramps")
+ap.add_argument("--widths", default="0.9,1.2", help="--corridor: corridor widths (m)")
+ap.add_argument("--risers", default="0.14,0.16,0.18", help="--corridor: riser heights (m)")
+ap.add_argument("--yaw0", type=float, default=0.0, help="random start yaw in +- this many degrees")
 add_launcher_args(ap)
 args = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -74,6 +83,18 @@ for deg in (10, 15, 20, 25, 30):
                                                                       platform_width=PW, border_width=0.25)
     CASES[f"ramp_up_{deg}"] = terrain_gen.HfInvertedPyramidSlopedTerrainCfg(proportion=1.0, slope_range=(s, s),
                                                                             platform_width=PW, border_width=0.25)
+WIDTH = {}
+if args.corridor:
+    from go2_lab.stair_corridor import StairCorridorTerrainCfg
+
+    CASES = {}
+    for r in (float(x) for x in args.risers.split(",")):
+        for w in (float(x) for x in args.widths.split(",")):
+            for d, inv in (("down", False), ("up", True)):
+                k = f"corr_{d}_{r:.2f}_{w:.2f}"
+                CASES[k] = StairCorridorTerrainCfg(proportion=1.0, step_height_range=(r, r), tread_range=(0.28, 0.28),
+                                                   width_range=(w, w), platform_width=PW, inverted=inv)
+                WIDTH[k] = w
 if args.cases:
     import re
 
@@ -92,7 +113,9 @@ for k in ("command_levels", "penalty_scale"):
     if getattr(cfg.curriculum, k, None) is not None:
         setattr(cfg.curriculum, k, None)
 cfg.events.push_robot = None
-cfg.events.reset_base.params["pose_range"] = {"x": (0.0, 0.0), "y": (-0.2, 0.2), "yaw": (0.0, 0.0)}
+Y0 = math.radians(args.yaw0)
+cfg.events.reset_base.params["pose_range"] = {"x": (0.0, 0.0), "y": (-0.1, 0.1) if args.corridor else (-0.2, 0.2),
+                                              "yaw": (-Y0, Y0)}
 for k in ("base_velocity", "base_height", "base_roll"):
     getattr(cfg.commands, k).resampling_time_range = (1e6, 1e6)
 cfg.episode_length_s = args.seconds + 2
@@ -112,6 +135,7 @@ with launch_simulation(cfg, args):
 
     from go2_lab.crouch import body_height
     from go2_lab.hipan_low import FEET, _t
+    from isaaclab.utils.math import euler_xyz_from_quat
 
     env = gym.make(args.task, cfg=cfg)
     venv = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
@@ -159,6 +183,9 @@ with launch_simulation(cfg, args):
     herr, hcnt = torch.zeros(n, device=dev), torch.zeros(n, device=dev)
     prev_st = torch.zeros(n, 4, dtype=torch.bool, device=dev)
     prev_hit = None
+    yerr, ymax, yend = torch.zeros(n, device=dev), torch.zeros(n, device=dev), torch.zeros(n, device=dev)
+    wlim = torch.tensor([WIDTH.get(k, 99.0) / 2 - 0.25 for k in NAMES], device=dev)[case]
+    wall = torch.zeros(n, dtype=torch.bool, device=dev)
     steps = int(args.seconds / u.step_dt)
     for t in range(steps):
         fix()
@@ -182,6 +209,12 @@ with launch_simulation(cfg, args):
             hits += ((L & ~prev_hit).sum(1).float()) * live.float()
         prev_hit = L
         herr += (body_height(u) - hc).abs() * live.float()
+        _, _, yaw = euler_xyz_from_quat(robot.data.root_quat_w.torch)
+        ye = torch.atan2(torch.sin(yaw), torch.cos(yaw)).abs()  # the flight's axis is the start heading (+x)
+        yerr += ye * live.float()
+        ymax = torch.where(live, torch.maximum(ymax, ye), ymax)
+        yend = torch.where(live | reach, ye, yend)
+        wall |= live & ((robot.data.root_pos_w.torch[:, 1] - origin[:, 1]).abs() > wlim)
         hcnt += live.float()
     rows = []
     for ci, name in enumerate(NAMES):
@@ -195,7 +228,12 @@ with launch_simulation(cfg, args):
                      fell=round(float((~alive & ~done_ok)[q].float().mean()), 3), progress_m=round(float(prog[q].mean()), 2),
                      stumbles=round(float(stumble[q].mean()), 2), leg_hits=round(float(hits[q].mean()), 2),
                      t_goal_s=round(float(t_goal[q][ok].mean()), 2) if ok.any() else None,
-                     height_err=round(float(herr[q].sum() / hcnt[q].sum().clamp(min=1)), 4))
+                     height_err=round(float(herr[q].sum() / hcnt[q].sum().clamp(min=1)), 4),
+                     yaw_err_deg=round(math.degrees(float(yerr[q].sum() / hcnt[q].sum().clamp(min=1))), 1),
+                     yaw_end_deg=round(math.degrees(float(yend[q].mean())), 1),
+                     turned20=round(float((ymax[q] > math.radians(20)).float().mean()), 3),
+                     turned30=round(float((ymax[q] > math.radians(30)).float().mean()), 3),
+                     wall=round(float(wall[q].float().mean()), 3) if args.corridor else None)
             rows.append(r)
             print(r, flush=True)
     # compact summary: success by case over all heights
@@ -205,7 +243,12 @@ with launch_simulation(cfg, args):
         fast = done_ok[q] & (t_goal[q] <= args.fast_s)
         # a fall after the goal was reached (flat ground beyond the course) is not a fall on the course
         summ[name] = [round(float(x.float().mean()), 3) for x in (done_ok[q], (~alive & ~done_ok)[q], fast)]
-    print("summary [success, fell, success within fast_s] by case:", json.dumps(summ), flush=True)
+        summ[name] += [round(math.degrees(float(yerr[q].sum() / hcnt[q].sum().clamp(min=1))), 1),
+                       round(float((ymax[q] > math.radians(20)).float().mean()), 3)]
+        if args.corridor:
+            summ[name].append(round(float(wall[q].float().mean()), 3))
+    print("summary [success, fell, success within fast_s, mean |yaw err| deg, share turned > 20 deg(, wall)] by case:",
+          json.dumps(summ), flush=True)
     near = None
     if args.near_map:
         nm = next(p for p in hist.parts if hasattr(p, "stats"))
@@ -217,5 +260,5 @@ with launch_simulation(cfg, args):
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(dict(ckpt=args.ckpt, student=args.student, contact=args.contact,
-                                                  delay_ms=args.delay_ms, vx=args.vx, clean_map=args.clean_map, approach=args.approach, near_map=args.near_map, near_stats=near, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
+                                                  delay_ms=args.delay_ms, vx=args.vx, clean_map=args.clean_map, approach=args.approach, near_map=args.near_map, near_stats=near, corridor=args.corridor, yaw0=args.yaw0, seconds=args.seconds, fast_s=args.fast_s, rows=rows, summary=summ), indent=1))
     env.close()
