@@ -36,10 +36,11 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import PointStamped, PoseStamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path as PathMsg
-from sensor_msgs.msg import PointCloud2, PointField
+from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
 from std_msgs.msg import Empty, Float32MultiArray, String
 
 import voxel_map as V
+from local_height_node import IMU_IN_BASE, CAM_IN_BASE, crop_body, depth_points
 from glass import BumpDetector, GlassDetector
 from voxel_planner import Belief3D, VoxelPlanner
 from clue import schema as SCH                       # voxel_planner put sim/ on the path
@@ -63,6 +64,17 @@ ap.add_argument("--no_glass", action="store_true")
 ap.add_argument("--h_up", type=float, default=0.05, help="highest step the low policy climbs or descends [m]")
 ap.add_argument("--max_slope", type=float, default=20.0, help="steepest ramp [deg]")
 ap.add_argument("--parser", default="http://127.0.0.1:8080")
+# XT16 (+-15 deg, 2 deg rings) sees the floor only on rings at 1.5, 1.7, 2.1, 2.5, 3.3 m: replayed 12-21 room walk, 140-160
+# support nodes but 2-6 reachable from the robot ('nothing reachable left'). The D435i fills the floor 0.3-3 m ahead.
+# replayed 12-21 room walk: FAST-LIO z +0.02 -> -0.60 m over ~5 m of flat floor (an ~8 deg attitude error?): one floor
+# became supports 0.2-0.4 m apart, cut by h_up -> 2-6 reachable nodes. flat: z from the Go2 IMU + the walker's height only
+ap.add_argument("--z_mode", choices=("flat", "slam"), default="flat",
+                help="flat: one floor at the feet (z = 0), FAST-LIO z ignored; slam: FAST-LIO z + VerticalLock (floors)")
+ap.add_argument("--depth_hz", type=float, default=3.0, help="D435i depth into the map [Hz] (0 = LiDAR only)")
+ap.add_argument("--depth_topic", default="/camera/depth/image_rect_raw")
+ap.add_argument("--depth_replay", action="store_true",
+                help="take the depth points from /rudolph/depth_body (recorded, small) instead of the image (bag replay)")
+ap.add_argument("--cam_pitch", type=float, default=0.227, help="camera pitch down [rad] (slam_lio.launch.py base -> camera_link)")
 ap.add_argument("--odom_frame", default="camera_init")
 ap.add_argument("--imu_above_base", type=float, default=0.042)
 ap.add_argument("--base_h", type=float, default=0.30)
@@ -84,6 +96,8 @@ LOCK = V.VerticalLock()
 BUMP = BumpDetector()
 P = None
 odoms, scans, dbgs = collections.OrderedDict(), collections.deque(maxlen=3), collections.deque(maxlen=200)
+depths = collections.deque(maxlen=2)
+CAM = {}
 
 
 def stamp(m):
@@ -142,9 +156,33 @@ def on_scan(m):
     scans.append((stamp(m), xyz[ok], inten[ok], now))
 
 
+def on_info(m):
+    CAM["K"], CAM["size"] = list(m.k), (m.width, m.height)
+
+
+def on_depth(m):
+    now = time.time()
+    if "K" not in CAM or now - S.get("t_depth", 0.0) < 1.0 / args.depth_hz:
+        return
+    S["t_depth"] = now
+    d = np.frombuffer(bytes(m.data), np.uint16).reshape(m.height, m.width)
+    p = crop_body(depth_points(d, CAM["K"], CAM["size"], args.cam_pitch, rows=40, cols=56))
+    depths.append((stamp(m), p - IMU_IN_BASE, now))                  # base -> FAST-LIO body (IMU), same axes
+    c = cloud_msg(np.c_[p - IMU_IN_BASE, np.zeros(len(p))])            # recordable: ~2k points, 3 Hz (the image is 12 MB/s)
+    c.header.stamp, c.header.frame_id = m.header.stamp, "body"
+    pub_dbody.publish(c)
+
+
+def on_depth_body(m):
+    a = np.frombuffer(bytes(m.data), np.float32).reshape(-1, 4)
+    depths.append((stamp(m), a[:, :3].astype(np.float64), time.time()))
+
+
 def on_path(m):
     kf = np.array([(p.pose.position.x, p.pose.position.y, p.pose.position.z, yaw_of(p.pose.orientation))
                    for p in m.poses]).reshape(-1, 4)
+    if args.z_mode == "flat":
+        kf[:, 2] = 0.0                       # scans are stored relative to keyframes: no SLAM z in them either
     with lock:
         n0 = len(S["kf"])
         if n0 >= 5 and len(kf) < n0 // 2:      # PGO only grows: a short path = SLAM restarted, new odometry origin
@@ -225,6 +263,8 @@ def work():
         if S.get("want") is not None:
             r, S["want"] = S["want"], None
             plan_step(r)
+        if depths:
+            add_depth(*depths.popleft())
         if not scans:
             time.sleep(0.01)
             continue
@@ -240,6 +280,8 @@ def work():
         imu = min(dbgs, key=lambda d: abs(d[0] - t_rx)) if dbgs else None
         if imu is not None and abs(imu[0] - t_rx) < 0.1:
             Rg, h = rp_mat(imu[1], imu[2]), imu[3]
+        elif args.z_mode == "flat":       # walker not standing (lying: the body is ~0.2 m lower): heights unknown, skip
+            continue
         else:
             c, s = math.cos(-yl), math.sin(-yl)
             Rg, h = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ R, args.base_h
@@ -247,7 +289,8 @@ def work():
         b = to_map(t)
         cy, sy = math.cos(yaw), math.sin(yaw)
         Ry = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
-        zb = b[2] + LOCK.off
+        S["h_last"] = h
+        zb = args.imu_above_base + h if args.z_mode == "flat" else b[2] + LOCK.off
         pts = xyz @ (Ry @ Rg).T + np.array([b[0], b[1], zb])
         org = (Ry @ Rg) @ lid + np.array([b[0], b[1], zb])
         zf = zb - args.imu_above_base - h
@@ -256,7 +299,7 @@ def work():
         ring = np.clip(np.round((np.degrees(np.arctan2(rel[:, 2], np.hypot(rel[:, 0], rel[:, 1]))) + 15) / 2), 0, 15)
         az = np.floor((np.degrees(np.arctan2(rel[:, 1], rel[:, 0])) % 360.0) / 0.36).astype(np.int64)
         with lock:
-            dz = LOCK.correct(P.L if P else None, pts, b[0], b[1], zf)
+            dz = LOCK.correct(P.L if P else None, pts, b[0], b[1], zf) if args.z_mode == "slam" else 0.0
             pts[:, 2] += dz
             org[2] += dz
             zf += dz
@@ -274,6 +317,38 @@ def work():
                 P.look(pose)
             S["pose"] = pose
         S["n"] += 1
+
+
+def add_depth(st, xyz, t_rx):
+    """D435i points (body frame) into the map like a scan, from the camera: floor and obstacles 0.3-3 m ahead. No glass
+    check (no intensity), no pose update (the LiDAR scans keep the height lock)."""
+    with lock:
+        k = min(odoms, key=lambda s: abs(s - st)) if odoms else None
+        od = odoms[k] if k is not None and abs(k - st) < 0.05 else None
+    if od is None or P is None or len(xyz) == 0:
+        return
+    R, t = od
+    yl = math.atan2(R[1, 0], R[0, 0])
+    imu = min(dbgs, key=lambda d: abs(d[0] - t_rx)) if dbgs else None
+    if imu is not None and abs(imu[0] - t_rx) < 0.1:
+        Rg = rp_mat(imu[1], imu[2])
+    elif args.z_mode == "flat":
+        return
+    else:
+        c, s = math.cos(-yl), math.sin(-yl)
+        Rg = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ R
+    yaw = yl + S["T"][3]
+    b = to_map(t)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    Rw = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ Rg
+    with lock:
+        zb = args.imu_above_base + S.get("h_last", args.base_h) if args.z_mode == "flat" else b[2] + LOCK.off
+        off = np.array([b[0], b[1], zb])
+        pts = xyz @ Rw.T + off
+        org = Rw @ (CAM_IN_BASE - IMU_IN_BASE) + off
+        kf, kp = kf_now()
+        M.add_scan(pts, org, kf, kp)
+    S["n_depth"] = S.get("n_depth", 0) + 1
 
 
 def add_clue(c, text, pose):
@@ -388,7 +463,8 @@ def plan_step(reached):
     with lock:
         P.b.t = now
         if len(S["kf"]) and M.maybe_rebuild({i: tuple(p) for i, p in enumerate(S["kf"])}):
-            M.trail = [(p[0], p[1], p[2] + LOCK.off - args.imu_above_base - args.base_h) for p in S["kf"]]
+            M.trail = [(p[0], p[1], 0.0 if args.z_mode == "flat" else p[2] + LOCK.off - args.imu_above_base - args.base_h)
+                       for p in S["kf"]]
             say("loop closure: voxel map rebuilt (%d keyframes)" % len(S["kf"]))
         P.update_map(M, pose)
         t1 = time.time()
@@ -403,8 +479,8 @@ def plan_step(reached):
     if goal is None:
         if now - S.get("t_hb", 0.0) > 10.0:            # the 'scans ...' line below only comes with a goal
             S["t_hb"] = now
-            log.info("no goal: scans %d, blocks %d, nodes %d, layer %.0f ms" % (S["n"], M.n, P.L.N if P.L is not None
-                                                                                 else 0, (t1 - t0) * 1e3))
+            log.info("no goal: scans %d, depth %d, blocks %d, nodes %d, layer %.0f ms" % (
+                S["n"], S.get("n_depth", 0), M.n, P.L.N if P.L is not None else 0, (t1 - t0) * 1e3))
         S["none_t"] = S["none_t"] or now
         if now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
@@ -425,8 +501,8 @@ def plan_step(reached):
     pub_podom.publish(po)
     S["n_dec"] = S.get("n_dec", 0) + 1
     if S["n_dec"] % 5 == 1:
-        log.info("scans %d, blocks %d, nodes %d, floors %s, panes %d, layer %.0f ms, goal %.0f ms" % (
-            S["n"], M.n, P.L.N, sorted(P.b.levels.z), len(DET.panes) if DET else 0, (t1 - t0) * 1e3,
+        log.info("scans %d, depth %d, blocks %d, nodes %d, floors %s, panes %d, layer %.0f ms, goal %.0f ms" % (
+            S["n"], S.get("n_depth", 0), M.n, P.L.N, sorted(P.b.levels.z), len(DET.panes) if DET else 0, (t1 - t0) * 1e3,
             (time.time() - t1) * 1e3))
 
 
@@ -459,6 +535,12 @@ def publish_cloud():
 node.create_subscription(Odometry, "/Odometry", on_odom, 20)
 node.create_subscription(PointCloud2, "/cloud_registered_body", on_scan, 5)
 node.create_subscription(PathMsg, "/pgo/path", on_path, 2)
+pub_dbody = node.create_publisher(PointCloud2, "/rudolph/depth_body", 2)
+if args.depth_replay:
+    node.create_subscription(PointCloud2, "/rudolph/depth_body", on_depth_body, 5)
+elif args.depth_hz > 0:
+    node.create_subscription(CameraInfo, "/camera/depth/camera_info", on_info, 2)
+    node.create_subscription(Image, args.depth_topic, on_depth, 2)
 node.create_subscription(Float32MultiArray, "/hipan/debug", on_dbg, 5)
 node.create_subscription(String, "/rudolph/clue_text", on_clue, 10)
 node.create_subscription(String, "/rudolph/clue_json", on_clue_json, 10)
