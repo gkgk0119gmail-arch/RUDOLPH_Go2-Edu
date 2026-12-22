@@ -14,6 +14,9 @@
   plugins: {
     ros2dds: {
       ros_localhost_only: false,   // NX 노드들은 localhost 전용이 아니다 (eth0)
+      // ★ 와이파이가 밀려도 SLAM 을 멈추지 않는다. 기본값 true 는 노트북 연결이 막히면 DDS 발행자(FAST-LIO 등)의 publish 를
+      // 같이 막는다: 12-22 지하 시험에서 /Odometry 가 3 초씩 끊기고 위치가 1~4 m 튐 (브리지 로그 "Unable to push non droppable")
+      reliable_routes_blocking: false,
       allow: {
         // NX → 노트북
         publishers: [
@@ -53,6 +56,9 @@
         "^/hipan/clearance$=0.5",
         "^/rudolph/terrain$=0.5",               // 공유 2.5D 지형 (1 Hz 발행, 0.1 m)
         "^/rudolph/terrain_cloud$=0.5",         // 2.5D 보기 점구름 (2 s 마다)
+        "^/rudolph/scan_body$=1",               // 탐색기 라이다 스캔 (약 2.5 Hz)
+        "^/rudolph/depth_body$=1",              // 탐색기 깊이 점
+        "^/rudolph/voxel_cloud$=0.5",           // 복셀 지도
       ],
     },
   },
