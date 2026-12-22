@@ -238,6 +238,10 @@ start)
         nd="deploy"; ta=""
         if [ -z "$g" ] && has voxel_node.py && [ -f "$VOXDIR/run_hipan_nav.py" ] && [ -f "$VOXDIR/weights/hipan_nav_student.npz" ]; then
             nd="$VOXDIR"; ta="--goal_timeout 2"; echo "✓ 복셀 탐사 항법 ($VOXDIR): 목표가 2 초 끊기면 제자리 서기"
+            # 항법 학생 v3 (12-22, 탐사기 1 m carrot·D435i 구멍으로 학습: 성공 70→85 %, 몸통 충돌 27→12 %). 없으면 v2
+            if [ -f "$VOXDIR/weights/hipan_nav_student_v3.npz" ]; then
+                ta="$ta --weights weights/hipan_nav_student_v3.npz"; echo "✓ 항법 v3 (hipan_nav_student_v3.npz)"
+            else echo "⚠ 항법 v3 파일이 없어 v2 로 갑니다"; fi
         fi
         run_in_tmux nav "source env.sh; cd '$nd'; export OPENBLAS_NUM_THREADS=1; nice -n 5 python3 run_hipan_nav.py $g --v_des $v $pl $lim $ta --live" ;;
     terrain)
