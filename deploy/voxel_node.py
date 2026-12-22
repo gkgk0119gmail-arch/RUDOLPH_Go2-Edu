@@ -158,6 +158,9 @@ ap.add_argument("--grid_m", type=float, default=160.0,
                 help="side of the planner's 2D map, centred on the start [m] (was 80: the 12-21 basement corridor is 58 m long, the robot turned back 40 m out where the map ended)")
 ap.add_argument("--home", type=int, default=1,
                 help="exploration done (nothing left worth a trip, no given-up goal pending): walk back to the start")
+ap.add_argument("--jump_fix", type=float, default=0.3,
+               help="SLAM jump after an odometry gap: dead-reckon the gap with the walker's velocity + IMU yaw and take "
+                    "a jump bigger than this [m] (or 6 deg) out of the odometry; 0 = off")
 ap.add_argument("--z_mode", choices=("flat", "slam"), default="flat",
                 help="flat: one floor at the feet (z = 0), FAST-LIO z ignored; slam: FAST-LIO z + VerticalLock (floors)")
 ap.add_argument("--depth_hz", type=float, default=3.0, help="D435i depth into the map [Hz] (0 = LiDAR only)")
@@ -180,7 +183,7 @@ from tf2_ros import Buffer, TransformListener  # noqa: E402
 tf_buf = Buffer()
 tf_lis = TransformListener(tf_buf, node)
 lock = threading.Lock()
-S = dict(T=(0.0, 0.0, 0.0, 0.0), lidar=None, pose=None, kf=np.zeros((0, 4)), t_scan=0.0, n=0, event=True, goal=None,
+S = dict(T=(0.0, 0.0, 0.0, 0.0), T_tf=(0.0, 0.0, 0.0, 0.0), C=(0.0, 0.0, 0.0, 0.0), odo_last=None, lidar=None, pose=None, kf=np.zeros((0, 4)), t_scan=0.0, n=0, event=True, goal=None,
          none_t=None, done=False)
 M = V.VoxelMap(min_scans=args.min_scans, max_rays=3000)
 DET = None if args.no_glass else GlassDetector(i_spike=args.i_spike, dual=False)     # no ring / time in this cloud
@@ -188,6 +191,7 @@ LOCK = V.VerticalLock()
 BUMP = BumpDetector()
 P = None
 odoms, scans, dbgs = collections.OrderedDict(), collections.deque(maxlen=3), collections.deque(maxlen=200)
+DR = collections.deque(maxlen=1500)          # (t, est vx, vy body, IMU yaw, est vz) at 50 Hz: 30 s to dead-reckon a SLAM gap
 depths = collections.deque(maxlen=2)
 CAM = {}
 
@@ -221,6 +225,8 @@ def on_odom(m):
     p = m.pose.pose.position
     with lock:
         R = quat_R(m.pose.pose.orientation)
+        if args.jump_fix > 0:
+            jump_check(time.time(), np.array([p.x, p.y, p.z]), math.atan2(R[1, 0], R[0, 0]))
         odoms[stamp(m)] = (R, np.array([p.x, p.y, p.z]))
         while len(odoms) > 60:
             odoms.popitem(last=False)
@@ -232,7 +238,69 @@ def on_odom(m):
             tr = S.setdefault("trail_xy", collections.deque(maxlen=200))
             if S.get("recov") is None and (not tr or math.hypot(b[0] - tr[-1][0], b[1] - tr[-1][1]) > 0.2):
                 tr.append((float(b[0]), float(b[1])))          # not while backing out: the trail is the way out
-    slam_check(stamp(m), p.x, p.y, p.z)
+    q = corr_odom((p.x, p.y, p.z))
+    slam_check(stamp(m), q[0], q[1], q[2])
+
+
+def set_T():
+    """map <- odometry: the PGO transform (map <- SLAM odometry) after the jump correction (SLAM odometry -> continuous)."""
+    tx, ty, tz, a = S["T_tf"]
+    cx, cy, cz, ca = S["C"]
+    c, s = math.cos(a), math.sin(a)
+    S["T"] = (tx + c * cx - s * cy, ty + s * cx + c * cy, tz + cz, a + ca)
+
+
+def corr_odom(p):
+    cx, cy, cz, ca = S["C"]
+    c, s = math.cos(ca), math.sin(ca)
+    return (cx + c * p[0] - s * p[1], cy + s * p[0] + c * p[1], cz + p[2])
+
+
+def jump_check(t, p, yaw):
+    """NX 12-22 19:54: the zenoh bridge blocked FAST-LIO's publisher 3 s every 4 s; each time SLAM came back 1-4 m (z up to
+    0.9 m) off. The voxel map then held the corridor twice side by side, goals went to the ghost one (sim: the robot
+    pushed a wall for 10 min). Over a gap the walker's estimated velocity and the IMU yaw say where the robot went:
+    the rest is the jump, taken out of the odometry (S['C']) so the map stays one piece."""
+    last, S["odo_last"] = S.get("odo_last"), (t, p, yaw)
+    if last is None or t - last[0] < 0.5 or t - last[0] > 20.0:
+        return
+    t0, p0, y0 = last
+    seg = [d for d in DR if t0 - 0.05 <= d[0] <= t + 0.05]
+    if len(seg) < 10 * (t - t0) or seg[0][0] > t0 + 0.2 or seg[-1][0] < t - 0.2:
+        return                                                     # no walker data over the gap: cannot tell
+    cx, cy, cz, ca = S["C"]
+    w0 = y0 + ca                                                   # world (continuous odometry) yaw at the gap start
+    dx = dy = dz = 0.0
+    for a, b in zip(seg, seg[1:]):
+        dt = min(b[0], t) - max(a[0], t0)
+        if dt <= 0:
+            continue
+        w = w0 + (a[3] - seg[0][3])
+        dx += (math.cos(w) * a[1] - math.sin(w) * a[2]) * dt
+        dy += (math.sin(w) * a[1] + math.cos(w) * a[2]) * dt
+        dz += a[4] * dt
+    dyaw = math.atan2(math.sin(seg[-1][3] - seg[0][3]), math.cos(seg[-1][3] - seg[0][3]))
+    e = corr_odom(p0)
+    want = (e[0] + dx, e[1] + dy, e[2] + dz)
+    got = corr_odom(p)
+    ry = math.atan2(math.sin(w0 + dyaw - (yaw + ca)), math.cos(w0 + dyaw - (yaw + ca)))
+    rxy = math.hypot(want[0] - got[0], want[1] - got[1])
+    walked = math.hypot(dx, dy)
+    if rxy < max(args.jump_fix, 0.25 * walked) and abs(ry) < 0.1 and abs(want[2] - got[2]) < max(args.jump_fix, 0.25 * walked):
+        if t - t0 > 1.5:
+            log.info("odometry gap %.1f s, no jump (%.2f m off the walker's %.1f m)" % (t - t0, rxy, walked))
+        return
+    na = ca + ry
+    c, s = math.cos(na), math.sin(na)
+    S["C"] = (want[0] - (c * p[0] - s * p[1]), want[1] - (s * p[0] + c * p[1]), want[2] - p[2], na)
+    set_T()
+    S["n_jump"] = S.get("n_jump", 0) + 1
+    say("SLAM jumped after a %.1f s odometry gap: %.2f m (%.2f, %.2f, z %.2f), %.0f deg off the %.1f m the walker walked; "
+        "taken out of the odometry (jump %d)" % (t - t0, rxy, want[0] - got[0], want[1] - got[1], want[2] - got[2],
+                                                 math.degrees(ry), walked, S["n_jump"]))
+    tr = S.get("trail_xy")
+    if tr:
+        tr.clear()                                                 # the trail before the jump is in the jumped frame
 
 
 def slam_check(t, x, y, z):
@@ -330,7 +398,8 @@ def reset_map():
         odoms.clear()
         scans.clear()
         dbgs.clear()
-        S.update(T=(0.0, 0.0, 0.0, 0.0), pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
+        DR.clear()
+        S.update(T=(0.0, 0.0, 0.0, 0.0), T_tf=(0.0, 0.0, 0.0, 0.0), C=(0.0, 0.0, 0.0, 0.0), odo_last=None, pose=None, goal=None, path=None, none_t=None, done=False, event=True, reset=None, t_dec=0.0,
                  want=None, prog=None, fail=None, recov=None, still=None, carrot_xy=None, trail_xy=collections.deque(maxlen=200), slam_bad=False, odo_hist=collections.deque(maxlen=200), walk_ref=None,
                  stall_h=None, stall_lp=None, stalled=False)
     say("SLAM restarted (keyframes %d -> %d): voxel map, clues and goals cleared, exploring from here" % (n0, n1))
@@ -339,6 +408,9 @@ def reset_map():
 def on_dbg(m):
     """[state, cmd 5 (vx vy wz h roll), est 5 (vx vy vz h roll), roll, pitch, yaw, ...]"""
     d, now = m.data, time.time()
+    if len(d) > 13:
+        DR.append((now, float(d[6]), float(d[7]), float(d[13]), float(d[8])) if int(d[0]) == 3 else
+                  (now, 0.0, 0.0, float(d[13]), 0.0))             # not walking: standing or lying still
     if len(d) <= 12 or int(d[0]) not in (2, 3):
         return
     dbgs.append((now, float(d[11]), float(d[12]), float(d[9]) if d[9] > 0.05 else args.base_h))
@@ -394,9 +466,10 @@ def floor_z(ox, oy):
 def lookups():
     try:
         tr = tf_buf.lookup_transform("map", args.odom_frame, rclpy.time.Time()).transform
-        S["T"] = (tr.translation.x, tr.translation.y, tr.translation.z, yaw_of(tr.rotation))
+        S["T_tf"] = (tr.translation.x, tr.translation.y, tr.translation.z, yaw_of(tr.rotation))
     except Exception:  # noqa: BLE001  (no PGO yet: identity)
         pass
+    set_T()
     try:                                       # level_tf.py: z of the floor at an odometry x, y (display only)
         tr = tf_buf.lookup_transform(args.disp_frame, args.odom_frame, rclpy.time.Time()).transform
         q = tr.rotation

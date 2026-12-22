@@ -368,6 +368,7 @@ def main():
                 if t >= SE["t0"] + L_:                      # the stall ends: SLAM comes back somewhere else
                     SE["off"] = SE["off"] + np.array([rng.normal(0, J_), rng.normal(0, J_), rng.normal(0, Z_)])
                     SE["t0"], SE["n"] = t + P_ * (0.5 + rng.random()), SE["n"] + 1
+                    ev.setdefault("slam_log", []).append([round(t, 1)] + [round(float(v), 2) for v in SE["off"]])
                 if t >= SE["t0"]:                           # stalled: no odometry, no scans, no depth
                     nxt["odo"], nxt["scan"], nxt["dep"] = t + 0.1, t + 0.1, t + 1 / 3.0
             # ---- sensors
@@ -377,6 +378,7 @@ def main():
                 d[0] = 3
                 d[1:4], d[4] = rob.cmd, BASE_H
                 d[6:8], d[9] = rob.est, BASE_H
+                d[13] = math.atan2(math.sin(rob.yaw), math.cos(rob.yaw))      # IMU yaw (the Go2's rpy[2])
                 pub_dbg.publish(Float32MultiArray(data=d.tolist()))
             if t >= nxt["odo"]:
                 nxt["odo"] = t + 0.1
