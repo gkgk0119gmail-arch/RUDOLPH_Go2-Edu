@@ -134,6 +134,8 @@ ap.add_argument("--wall_band", type=float, default=0.4, help="open cells this cl
                 "the glossy floor at a wall's foot is never seen, walking the corridor middle marks it explored")
 ap.add_argument("--rel_gain", type=float, default=0.25, help="plain exploration leaves clusters below this share of the "
                 "biggest for later: corridor ahead first, pockets beside it are walked past (0 = old)")
+ap.add_argument("--goal_clear", type=float, default=0.3, help="no goal nearer a wall than this [m] (0 = old): stray "
+                "nodes at a wall's foot drew the robot to the wall")
 ap.add_argument("--centre_s", type=float, default=3.0, help="a cluster's goal is its node furthest from walls among those "
                 "at most this much further away [s] (0 = old: the nearest, at the wall)")
 ap.add_argument("--exhaust_r", type=float, default=0.0,
@@ -479,7 +481,7 @@ def work():
                 P.near_done = bool(args.near_done)
                 P.frontier_r = args.frontier_r
                 P.frontier_far, P.far_gain, P.exhaust_r = args.frontier_far, args.far_gain, args.exhaust_r
-                P.wall_band, P.rel_gain, P.centre_s = args.wall_band, args.rel_gain, args.centre_s
+                P.wall_band, P.rel_gain, P.centre_s, P.goal_clear = args.wall_band, args.rel_gain, args.centre_s, args.goal_clear
                 P.arrive_dead = args.arrive_dead
             elif P.L is not None:
                 P.look(pose)

@@ -467,3 +467,48 @@ def test_unknown_cells_left_after_standing_there_are_done():
     assert len(i) > 0 and (P.b.known[f][i, j] == UNK).all()
     x, y = (i + P.b.g0[0] + 0.5) * CELL, (j + P.b.g0[1] + 0.5) * CELL
     assert np.hypot(x - g[0], y - g[1]).max() < 3.5 + CELL
+
+
+CORR = [(0, 0, -0.2, 20, 3, 0), (0, -.1, 0, 20, 0, 2.5), (0, 3, 0, 20, 3.1, 2.5), (-.1, 0, 0, 0, 3, 2.5),
+        (20, 0, 0, 20.1, 3, 2.5)]
+
+
+def corridor_planner(**kw):
+    w = box_world(CORR, [0] * 5, start=(2.0, 1.5, 0.0, 0.0))
+    m = drive(w, np.arange(1.0, 3.2, 0.2), y=1.5)
+    P = VoxelPlanner(Belief3D((2, 1.5), 0.0))
+    for k, v in kw.items():
+        setattr(P, k, v)
+    pose = (3.0, 1.5, 0.0, 0.0)
+    P.update_map(m, pose)
+    P.look(pose)
+    return P, pose
+
+
+def test_goal_in_the_corridor_middle_and_ahead():
+    """12-22 basement: the goal was the frontier node nearest in time, at a wall, or a pocket of 3-5 cells behind. With
+    centre_s the goal of the corridor ahead is its node furthest from the walls; rel_gain leaves pockets for later."""
+    P, pose = corridor_planner(centre_s=3.0, rel_gain=0.25, wall_band=0.4, min_gain=10, goal_clear=0.3)
+    g, path = P.next_goal(pose, 0.0)
+    assert g is not None, P.info
+    assert g[0] > pose[0] and abs(g[1] - 1.5) < 0.5, (g, P.info)
+
+
+def test_wall_band_cells_are_no_gain():
+    """Open cells within wall_band of a wall do not count as a goal's gain (the glossy floor at a wall's foot)."""
+    P0, pose = corridor_planner()
+    P0.next_goal(pose, 0.0)
+    P1, _ = corridor_planner(wall_band=0.4)
+    P1.next_goal(pose, 0.0)
+    assert 0 < P1.info["G"].sum() < P0.info["G"].sum(), (P0.info["G"], P1.info["G"])
+
+
+def test_no_goal_at_a_wall_foot():
+    """goal_clear: a stray node at a wall's foot (here outside a sparsely seen wall) neither is a goal nor owns the open
+    space beside it, so the corridor ahead is one big cluster."""
+    P0, pose = corridor_planner()
+    P0.next_goal(pose, 0.0)
+    assert any(abs(q[1] - 1.5) > 1.4 for q in P0.info["order"])          # without: a goal at the wall line
+    P1, _ = corridor_planner(goal_clear=0.3)
+    P1.next_goal(pose, 0.0)
+    assert all(abs(q[1] - 1.5) < 1.2 for q in P1.info["order"]) and P1.info["G"].max() > P0.info["G"][0]

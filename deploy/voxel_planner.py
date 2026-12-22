@@ -80,7 +80,7 @@ class VoxelPlanner:
         # at a wall's foot is never seen; walking the corridor middle marks them explored within pend_r anyway).
         # rel_gain: plain exploration (no clue mass) leaves clusters below this share of the biggest for later.
         # centre_s: a cluster's goal is its node furthest from walls among those at most this much further [s]
-        self.wall_band, self.rel_gain, self.centre_s = 0.0, 0.0, 0.0
+        self.wall_band, self.rel_gain, self.centre_s, self.goal_clear = 0.0, 0.0, 0.0, 0.0
 
     # -- map ------------------------------------------------------------------------------------------------------
     def update_map(self, vmap, pose):
@@ -243,6 +243,21 @@ class VoxelPlanner:
         near = np.stack([ndimage.binary_dilation(o, structure=st) for o in open_])
         sel = ins.copy()
         sel[ins] = near[nf[ins], ni[ins], nj[ins]]
+        gc = getattr(self, "goal_clear", 0.0)
+        if gc > 0 and not b.clues:
+            # no goal at a wall's foot, and no share of the open space for one: stray nodes along a wall (sparse returns,
+            # the glossy foot) owned the open space beside them and drew the robot to the wall (12-22 basement; corridor
+            # test: a node outside the wall took the corridor ahead). Before ownership, so the middle owns it instead
+            k = np.flatnonzero(sel)
+            clr_n = np.zeros(len(k))
+            for f in np.unique(nf[k]):
+                kk = k[nf[k] == f]
+                i0, i1, j0, j1 = ni[kk].min() - 3, ni[kk].max() + 4, nj[kk].min() - 3, nj[kk].max() + 4
+                sub = b.known[f, max(i0, 0):i1, max(j0, 0):j1]
+                from scipy import ndimage as _nd
+                e = _nd.distance_transform_edt(sub != OCC) * CELL
+                clr_n[nf[k] == f] = e[ni[kk] - max(i0, 0), nj[kk] - max(j0, 0)]
+            sel[k[clr_n < gc]] = False
         r, nf, ni, nj, p = r[sel], nf[sel], ni[sel], nj[sel], p[sel]
         if len(r) == 0:
             return None
@@ -357,13 +372,17 @@ class VoxelPlanner:
         sel = own >= 0
         gr = getattr(self, "gain_r", None)
         selg = sel & (c["dist"] <= gr / CELL) if gr else sel                # steps of 1 cell (diagonals too)
-        clr = None
-        if getattr(self, "wall_band", 0.0) > 0 or getattr(self, "centre_s", 0.0) > 0:
+        clr, cn = None, None
+        if getattr(self, "wall_band", 0.0) > 0 or getattr(self, "centre_s", 0.0) > 0 or getattr(self, "goal_clear", 0.0) > 0:
             from scipy import ndimage
             ws = c["ws"]
             clr = np.stack([ndimage.distance_transform_edt(k != OCC) for k in b.known[:, ws[0], ws[1]]]) * CELL
             if self.wall_band > 0:
                 selg = selg & (clr >= self.wall_band)
+            ci, cj = c["rc"][0] - ws[0].start, c["rc"][1] - ws[1].start
+            okc = (ci >= 0) & (ci < clr.shape[1]) & (cj >= 0) & (cj < clr.shape[2])
+            cn = np.zeros(n)
+            cn[okc] = clr[c["floor"][okc], ci[okc], cj[okc]]
         G = np.bincount(own[selg], minlength=n).astype(float)
         M = np.zeros(n)
         bl = b.beliefs()
@@ -416,14 +435,24 @@ class VoxelPlanner:
                 mem[i] = cl[-1]
         if clr is not None and getattr(self, "centre_s", 0.0) > 0:
             # the nearest node of a frontier is usually at the wall the robot is closer to: aim at the middle instead
-            ci, cj = c["rc"][0] - c["ws"][0].start, c["rc"][1] - c["ws"][1].start
-            ok = (ci >= 0) & (ci < clr.shape[1]) & (cj >= 0) & (cj < clr.shape[2])
-            cn = np.zeros(n)
-            cn[ok] = clr[c["floor"][ok], ci[ok], cj[ok]]
+            ok = okc
+            kn = b.known[:, c["ws"][0], c["ws"][1]]
             for k in cl:
+                r0 = k["rep"]
                 m_ = np.array(k["m"])
-                m_ = m_[C[m_] <= C[k["rep"]] + self.centre_s]
-                k["rep"] = int(m_[np.argmax(cn[m_])])
+                m_ = m_[(C[m_] <= C[r0] + self.centre_s) & ok[m_] & (np.abs(c["xyz"][m_, 2] - c["xyz"][r0, 2]) < 0.15)]
+                # only nodes the nearest one sees without a wall between: a stray node outside a sparsely seen wall has
+                # unknown space (no wall) all round and looked like the middle (corridor test: the goal behind the wall)
+                inside = []
+                for q in m_:
+                    t_ = np.linspace(0, 1, max(int(abs(ci[q] - ci[r0]) + abs(cj[q] - cj[r0])) + 1, 2))
+                    ii = np.round(ci[r0] + (ci[q] - ci[r0]) * t_).astype(int)
+                    jj = np.round(cj[r0] + (cj[q] - cj[r0]) * t_).astype(int)
+                    if ok[r0] and not (kn[c["floor"][q], ii, jj] == OCC).any():
+                        inside.append(q)
+                if inside:
+                    inside = np.array(inside)
+                    k["rep"] = int(inside[np.argmax(cn[inside])])
         # exploration done where only clutter shadows are left: a cluster must own min_gain open cells or clue mass
         mg = getattr(self, "min_gain", 0)
         n_small = sum(1 for k in cl if k["G"] < mg and k["Ec"] <= 1e-6)
