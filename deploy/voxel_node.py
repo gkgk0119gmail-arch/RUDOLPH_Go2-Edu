@@ -134,11 +134,11 @@ ap.add_argument("--wall_band", type=float, default=0.4, help="open cells this cl
                 "the glossy floor at a wall's foot is never seen, walking the corridor middle marks it explored")
 ap.add_argument("--rel_gain", type=float, default=0.25, help="plain exploration leaves clusters below this share of the "
                 "biggest for later: corridor ahead first, pockets beside it are walked past (0 = old)")
-ap.add_argument("--mix_gain", type=int, default=40, help="narrow and wide look together; a cluster only the wide look "
-                "finds must own this many open cells (0 = old: wide only when the narrow finds nothing; side pockets "
-                "hid the glossy corridor ahead)")
-ap.add_argument("--front_band", type=float, default=2.0, help="open space reaches on through unknown cells this far "
-                "for finding frontier nodes [m] (0 = old: the robot's own explored disk hid the glossy corridor ahead)")
+ap.add_argument("--mix_gain", type=int, default=0, help="narrow and wide look together; a cluster only the wide look "
+                "finds must own this many open cells (0 = off: wide only when the narrow finds nothing). Off since 12-23: "
+                "basement-map sim (glossy, fade 1.5-3.5 m) cov at 100 m walked 0.64 with it (+front_band) vs 0.75 without")
+ap.add_argument("--front_band", type=float, default=0.0, help="open space reaches on through unknown cells this far "
+                "for finding frontier nodes [m] (0 = off; 2.0 went with --mix_gain 40, see there)")
 ap.add_argument("--plain_rate", type=int, default=1, help="without clues: go to the best gain per time, not the "
                 "gain-weighted tour (0 = old: small pockets beside the way first, sideways and back on a corridor)")
 ap.add_argument("--goal_clear", type=float, default=0.3, help="no goal nearer a wall than this [m] (0 = old): stray "
