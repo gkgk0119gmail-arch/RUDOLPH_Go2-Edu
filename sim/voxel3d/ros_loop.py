@@ -178,6 +178,10 @@ def main():
                          "(the return lies below the floor, mirror image) or are lost; 0 = matte")
     ap.add_argument("--floor_fade", type=float, nargs=2, default=None, metavar=("A", "B"),
                     help="depth camera floor returns fade out between A and B m (NX 12-22 glossy basement: 1.5 3.5)")
+    ap.add_argument("--slam_err", type=float, nargs=4, default=None, metavar=("P", "L", "J", "Z"),
+                    help="SLAM stalls (NX 12-22 basement, a blocking RViz bridge): every ~P s no odometry / scans for L s, "
+                         "then the odometry frame is off by N(0, J) m more in x and y and N(0, Z) m in z. The nav works in "
+                         "the odometry frame like the real one")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--chairs", type=int, default=8)
     ap.add_argument("--pcd", default="", help="a real saved map stem (.pcd + _poses.txt) instead of a box world")
@@ -218,8 +222,10 @@ def main():
     pub_path = node.create_publisher(PathMsg, "/pgo/path", 2)
     ev = dict(near=0, n_carrot=0, goals=0, jumps=0, gave_up=0, bump=0, nothing=0, home=0, slam=0, off=0, status=[])
 
+    SE = dict(off=np.zeros(3), t0=None, n=0)            # odometry frame = true + off (--slam_err)
+
     def on_goal(m):
-        g = (m.pose.position.x, m.pose.position.y)
+        g = (m.pose.position.x - SE["off"][0], m.pose.position.y - SE["off"][1])
         if rob.goal is not None and math.hypot(g[0] - rob.goal[0], g[1] - rob.goal[1]) > 1.0:
             ev["jumps"] += 1
         if rob.goal is None or math.hypot(g[0] - rob.goal[0], g[1] - rob.goal[1]) > 0.05:
@@ -242,7 +248,7 @@ def main():
 
     node.create_subscription(PoseStamped, "/goal_pose", on_goal, 10)
     node.create_subscription(PoseStamped, "/rudolph/backout", lambda m: setattr(
-        rob, "back", (m.pose.position.x, m.pose.position.y, time.time())), 10)
+        rob, "back", (m.pose.position.x - SE["off"][0], m.pose.position.y - SE["off"][1], time.time())), 10)
     node.create_subscription(String, "/rudolph/status", on_status, 20)
 
     def cloud(pts, stamp):
@@ -259,7 +265,7 @@ def main():
         m = Odometry()
         m.header.frame_id, m.child_frame_id, m.header.stamp = "camera_init", "body", stamp
         p = rob.base() + rob.R() @ IMU_IN_BASE
-        m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z = map(float, p)
+        m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z = map(float, p + SE["off"])
         m.pose.pose.orientation.z, m.pose.pose.orientation.w = math.sin(rob.yaw / 2), math.cos(rob.yaw / 2)
         pub_odo.publish(m)
         return p
@@ -355,6 +361,15 @@ def main():
                 traj.append((round(t, 1), round(rob.x, 2), round(rob.y, 2), None if rob.goal is None else
                              (round(rob.goal[0], 2), round(rob.goal[1], 2))))
             stamp = node.get_clock().now().to_msg()
+            if args.slam_err:
+                P_, L_, J_, Z_ = args.slam_err
+                if SE["t0"] is None:
+                    SE["t0"] = t + P_ * (0.5 + rng.random())
+                if t >= SE["t0"] + L_:                      # the stall ends: SLAM comes back somewhere else
+                    SE["off"] = SE["off"] + np.array([rng.normal(0, J_), rng.normal(0, J_), rng.normal(0, Z_)])
+                    SE["t0"], SE["n"] = t + P_ * (0.5 + rng.random()), SE["n"] + 1
+                if t >= SE["t0"]:                           # stalled: no odometry, no scans, no depth
+                    nxt["odo"], nxt["scan"], nxt["dep"] = t + 0.1, t + 0.1, t + 1 / 3.0
             # ---- sensors
             if t >= nxt["dbg"]:
                 nxt["dbg"] = t + 0.02
@@ -434,7 +449,7 @@ def main():
             proc.wait(5)
         except subprocess.TimeoutExpired:
             proc.kill()
-    res = dict(kind=args.kind, seed=args.seed, chairs=args.chairs, time=args.time, cov=float(seen.mean()),
+    res = dict(kind=args.kind, slam_stalls=SE["n"], seed=args.seed, chairs=args.chairs, time=args.time, cov=float(seen.mean()),
                **{k: round(v, 1) for k, v in stats.items()}, **{k: ev[k] for k in ev if k != "status"},
                status=ev["status"][-40:], traj=traj, end=(round(rob.x, 2), round(rob.y, 2)))
     print(json.dumps({k: v for k, v in res.items() if k != "status"}))

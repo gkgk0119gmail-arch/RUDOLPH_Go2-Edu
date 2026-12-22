@@ -75,6 +75,12 @@ class VoxelPlanner:
         # around the building owned all of it and won every time (12-21 basement: 12 m back to the first room while the
         # corridor ahead was open). Clusters owning fewer than min_gain open cells (clutter shadows) are not worth a trip
         self.gain_r, self.min_gain, self.look_r360 = 4.0, 3, 1.5
+        # corridor-straight exploration (12-22 basement: it went to the wall, back and sideways for 3-5 open cells while
+        # the corridor ahead was open). wall_band: open cells this close to a wall do not count as gain (the glossy floor
+        # at a wall's foot is never seen; walking the corridor middle marks them explored within pend_r anyway).
+        # rel_gain: plain exploration (no clue mass) leaves clusters below this share of the biggest for later.
+        # centre_s: a cluster's goal is its node furthest from walls among those at most this much further [s]
+        self.wall_band, self.rel_gain, self.centre_s = 0.0, 0.0, 0.0
 
     # -- map ------------------------------------------------------------------------------------------------------
     def update_map(self, vmap, pose):
@@ -351,6 +357,13 @@ class VoxelPlanner:
         sel = own >= 0
         gr = getattr(self, "gain_r", None)
         selg = sel & (c["dist"] <= gr / CELL) if gr else sel                # steps of 1 cell (diagonals too)
+        clr = None
+        if getattr(self, "wall_band", 0.0) > 0 or getattr(self, "centre_s", 0.0) > 0:
+            from scipy import ndimage
+            ws = c["ws"]
+            clr = np.stack([ndimage.distance_transform_edt(k != OCC) for k in b.known[:, ws[0], ws[1]]]) * CELL
+            if self.wall_band > 0:
+                selg = selg & (clr >= self.wall_band)
         G = np.bincount(own[selg], minlength=n).astype(float)
         M = np.zeros(n)
         bl = b.beliefs()
@@ -395,15 +408,34 @@ class VoxelPlanner:
                     k["E"] += E[i]
                     k["G"] += G[i]
                     k["Ec"] += Ec[i]
+                    k["m"].append(i)
                     mem[i] = k
                     break
             else:
-                cl.append(dict(rep=i, E=float(E[i]), G=float(G[i]), Ec=float(Ec[i])))
+                cl.append(dict(rep=i, E=float(E[i]), G=float(G[i]), Ec=float(Ec[i]), m=[i]))
                 mem[i] = cl[-1]
+        if clr is not None and getattr(self, "centre_s", 0.0) > 0:
+            # the nearest node of a frontier is usually at the wall the robot is closer to: aim at the middle instead
+            ci, cj = c["rc"][0] - c["ws"][0].start, c["rc"][1] - c["ws"][1].start
+            ok = (ci >= 0) & (ci < clr.shape[1]) & (cj >= 0) & (cj < clr.shape[2])
+            cn = np.zeros(n)
+            cn[ok] = clr[c["floor"][ok], ci[ok], cj[ok]]
+            for k in cl:
+                m_ = np.array(k["m"])
+                m_ = m_[C[m_] <= C[k["rep"]] + self.centre_s]
+                k["rep"] = int(m_[np.argmax(cn[m_])])
         # exploration done where only clutter shadows are left: a cluster must own min_gain open cells or clue mass
         mg = getattr(self, "min_gain", 0)
         n_small = sum(1 for k in cl if k["G"] < mg and k["Ec"] <= 1e-6)
         cl = [k for k in cl if k["G"] >= mg or k["Ec"] > 1e-6]
+        rg = getattr(self, "rel_gain", 0.0)
+        if rg > 0 and cl:
+            # biggest open space first: a small pocket beside the way is walked past (and marked explored) on the way,
+            # or is the biggest left later
+            gmax = max(k["G"] for k in cl)
+            for k in cl:
+                k["late"] = k["G"] < rg * gmax and k["Ec"] <= 1e-6
+            cl = [k for k in cl if not k["late"]]
         # the goal the robot walks to stays where it is while its frontier is open (within hold_r): the nearest-in-time
         # node of its cluster moves with the robot, and a goal that moved > 1 m lost the 'keep' test (12-21 hallway: a
         # new goal every few seconds, back and forth between rooms)
@@ -429,7 +461,7 @@ class VoxelPlanner:
             return None, []
         cross = np.array([b.floors[f] != here for f in c["floor"]]) * self.band_s
         cl = sorted(cl, key=lambda k: -k["E"] / (C[k["rep"]] + cross[k["rep"]] + self.t0))
-        if held is not None and held["E"] > 1e-9 and (held["G"] >= mg or held["Ec"] > 1e-6) and \
+        if held is not None and held["E"] > 1e-9 and (held["G"] >= mg or held["Ec"] > 1e-6) and not held.get("late") and \
                 not any(k is held for k in cl[:self.max_clusters]):
             cl = cl[:self.max_clusters - 1] + [held]
         cl = cl[:self.max_clusters]
@@ -498,8 +530,11 @@ class VoxelPlanner:
     def arrived(self, pose, goal):
         """On stairs the next step shows only from close by: go right up to the goal there."""
         off = abs(goal[2] - min(self.b.levels.z.values(), key=lambda z: abs(z - goal[2]))) > 0.25
+        # on a floor: 1.2 m height tolerance (0.6 before 12-22 evening). SLAM height drifted 0.9 m in the real basement, the
+        # robot stood at its goal and was never 'there', so it gave the goal and the corridor behind it up as 'not moving'.
+        # Floors are > 2.5 m apart, so a goal on another floor is still not here
         return math.hypot(goal[0] - pose[0], goal[1] - pose[1]) < (min(0.35, self.arrive) if off else self.arrive) and \
-            abs(goal[2] - pose[2]) < (0.35 if off else 0.6)
+            abs(goal[2] - pose[2]) < (0.35 if off else getattr(self, "arrive_dz", 1.2))
 
     def give_up(self, goal, t):
         """Walking brought the robot no closer (clutter the map calls open: chair legs, a gap too narrow for the body):

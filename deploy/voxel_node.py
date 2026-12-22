@@ -118,7 +118,8 @@ ap.add_argument("--mirror_nb", type=int, default=1, help="floor search around th
 ap.add_argument("--drop_band", type=float, nargs=2, default=(-0.45, -0.20),
                 help="free space this far under the floor (no support there) marks a drop (old: -0.25 -0.10)")
 ap.add_argument("--gain_r", type=float, default=4.0, help="a goal's gain = open cells within this [m] (0 = unlimited, old)")
-ap.add_argument("--min_gain", type=int, default=3, help="goal clusters owning fewer open cells are done (0 = old)")
+ap.add_argument("--min_gain", type=int, default=10, help="goal clusters owning fewer open cells are done (0 = old; "
+                "3 before 12-22 evening)")
 ap.add_argument("--look_r360", type=float, default=1.5, help="searched all round within this [m] (0 = camera only, old)")
 ap.add_argument("--pend_open", type=int, default=2, help="floor whose body volume is unseen stays a frontier: 2 = only where the robot has not been within 1.5 m, 1 = everywhere (endless frontier along walls), 0 = never (old)")
 ap.add_argument("--clear_bumps", type=int, default=1, help="(--live) forget bump walls once before saying exploration is complete")
@@ -127,7 +128,14 @@ ap.add_argument("--near_done", type=int, default=1, help="everything within 1.5 
 ap.add_argument("--frontier_r", type=float, default=0.0, help="a node within this of open space is a frontier [m] (0 = 1 cell, old)")
 ap.add_argument("--frontier_far", type=float, default=1.0,
                 help="nothing within frontier_r of open space: look again with this before 'exploration complete' [m]")
-ap.add_argument("--far_gain", type=int, default=0, help="a frontier_far goal must own this many open cells")
+ap.add_argument("--far_gain", type=int, default=10, help="a frontier_far goal must own this many open cells "
+                "(0 before 12-22 evening: the wide look sent it to the wall for 3-5 cells)")
+ap.add_argument("--wall_band", type=float, default=0.4, help="open cells this close to a wall are no gain [m] (0 = old): "
+                "the glossy floor at a wall's foot is never seen, walking the corridor middle marks it explored")
+ap.add_argument("--rel_gain", type=float, default=0.25, help="plain exploration leaves clusters below this share of the "
+                "biggest for later: corridor ahead first, pockets beside it are walked past (0 = old)")
+ap.add_argument("--centre_s", type=float, default=3.0, help="a cluster's goal is its node furthest from walls among those "
+                "at most this much further away [s] (0 = old: the nearest, at the wall)")
 ap.add_argument("--exhaust_r", type=float, default=0.0,
                 help="stood at a goal: unknown cells in sight this close, still unknown 2 s later, are done [m] (0 = off). "
                      "Off: on the glossy basement floor the D435i sees floor only ~2.5 m ahead, and 4 m wiped the corridor "
@@ -471,6 +479,7 @@ def work():
                 P.near_done = bool(args.near_done)
                 P.frontier_r = args.frontier_r
                 P.frontier_far, P.far_gain, P.exhaust_r = args.frontier_far, args.far_gain, args.exhaust_r
+                P.wall_band, P.rel_gain, P.centre_s = args.wall_band, args.rel_gain, args.centre_s
                 P.arrive_dead = args.arrive_dead
             elif P.L is not None:
                 P.look(pose)
