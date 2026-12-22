@@ -851,13 +851,21 @@ def plan_step(reached):
                 say("nothing reachable: forgetting the bump walls in %d blocks (a person or a moved thing may have "
                     "closed the way) and looking again" % nb)
                 return
-        if now - S["none_t"] > 5.0 and not S["done"]:
+        if now - S["none_t"] > 5.0 and not S["done"] and P.failed and args.live and args.forgive_s > 0 \
+                and not S.get("stalled"):
+            # a goal given up for a while hides whatever lies behind it (the whole corridor when it is near the start):
+            # not complete, the given-up goals come back after forgive_s (basement-map sim 12-22: 'complete' at 6 m)
+            if not S.get("wait_said"):
+                S["wait_said"] = True
+                say("nothing reachable while %d given-up goals are skipped: trying them again in %.0f s" % (
+                    len(P.failed), args.forgive_s - (now - S["none_t"])))
+        elif now - S["none_t"] > 5.0 and not S["done"]:
             S["done"] = True
             say("exploration complete: nothing reachable left unsearched")
         if args.live and now - S["none_t"] > args.forgive_s > 0 and P.failed and not S.get("stalled"):
             with lock:
                 k = P.forgive()
-            S["none_t"], S["done"], S["event"] = None, False, True
+            S["none_t"], S["done"], S["event"], S["wait_said"] = None, False, True, False
             say("nothing reachable for %.0f s: trying the %d given-up goals again" % (args.forgive_s, k))
             return
         home = S.get("home")
@@ -875,7 +883,7 @@ def plan_step(reached):
                                                                                           pose[1] - home[1]))
         S["goal"], S["path"] = tuple(goal), np.asarray(path, float)
     else:
-        S["none_t"], S["done"], S["homing"] = None, False, False
+        S["none_t"], S["done"], S["homing"], S["wait_said"] = None, False, False, False
     yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
     pub_goal.publish(pose_msg(dframe(), goal[0], goal[1], goal[2], yaw))
     pm = PathMsg()
