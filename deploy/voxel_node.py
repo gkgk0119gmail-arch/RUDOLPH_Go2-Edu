@@ -134,6 +134,13 @@ ap.add_argument("--wall_band", type=float, default=0.4, help="open cells this cl
                 "the glossy floor at a wall's foot is never seen, walking the corridor middle marks it explored")
 ap.add_argument("--rel_gain", type=float, default=0.25, help="plain exploration leaves clusters below this share of the "
                 "biggest for later: corridor ahead first, pockets beside it are walked past (0 = old)")
+ap.add_argument("--mix_gain", type=int, default=40, help="narrow and wide look together; a cluster only the wide look "
+                "finds must own this many open cells (0 = old: wide only when the narrow finds nothing; side pockets "
+                "hid the glossy corridor ahead)")
+ap.add_argument("--front_band", type=float, default=2.0, help="open space reaches on through unknown cells this far "
+                "for finding frontier nodes [m] (0 = old: the robot's own explored disk hid the glossy corridor ahead)")
+ap.add_argument("--plain_rate", type=int, default=1, help="without clues: go to the best gain per time, not the "
+                "gain-weighted tour (0 = old: small pockets beside the way first, sideways and back on a corridor)")
 ap.add_argument("--goal_clear", type=float, default=0.3, help="no goal nearer a wall than this [m] (0 = old): stray "
                 "nodes at a wall's foot drew the robot to the wall")
 ap.add_argument("--centre_s", type=float, default=3.0, help="a cluster's goal is its node furthest from walls among those "
@@ -482,6 +489,7 @@ def work():
                 P.frontier_r = args.frontier_r
                 P.frontier_far, P.far_gain, P.exhaust_r = args.frontier_far, args.far_gain, args.exhaust_r
                 P.wall_band, P.rel_gain, P.centre_s, P.goal_clear = args.wall_band, args.rel_gain, args.centre_s, args.goal_clear
+                P.mix_gain, P.front_band, P.plain_rate = args.mix_gain, args.front_band, bool(args.plain_rate)
                 P.arrive_dead = args.arrive_dead
             elif P.L is not None:
                 P.look(pose)

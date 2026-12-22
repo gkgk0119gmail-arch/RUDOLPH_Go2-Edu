@@ -81,6 +81,7 @@ class VoxelPlanner:
         # rel_gain: plain exploration (no clue mass) leaves clusters below this share of the biggest for later.
         # centre_s: a cluster's goal is its node furthest from walls among those at most this much further [s]
         self.wall_band, self.rel_gain, self.centre_s, self.goal_clear = 0.0, 0.0, 0.0, 0.0
+        self.mix_gain, self._mix, self.front_band, self.plain_rate = 0, False, 0.0, False
 
     # -- map ------------------------------------------------------------------------------------------------------
     def update_map(self, vmap, pose):
@@ -240,9 +241,24 @@ class VoxelPlanner:
         # frontier_r: a node within this of open space is a frontier. With 1 cell (old) a band of cells the camera looked
         # over, or the robot passed near, between the last nodes and the open space left no frontier at all on the real
         # glossy corridor ('1 frontier node, owns 1 cell' -> exploration complete at 11 m, run-3 bag B replay)
-        near = np.stack([ndimage.binary_dilation(o, structure=st) for o in open_])
+        fb = getattr(self, "front_band", 0.0)
+        if fb > 0:
+            # open space continued through unknown cells for front_band: the robot at the end of the glossy floor it saw
+            # has its own pend_r disk counted as explored, and that disk put the open space ahead 1.5 m beyond the last
+            # node, out of reach of any frontier look -> the corridor ahead had no goal, it turned back (12-22 replay)
+            unk = b.known == UNK
+            band = np.stack([ndimage.binary_dilation(o, structure=np.ones((3, 3), bool), iterations=int(round(fb / CELL)),
+                                                     mask=u | o) for o, u in zip(open_, unk)])
+            near = np.stack([ndimage.binary_dilation(o, structure=st) for o in band])
+        else:
+            near = np.stack([ndimage.binary_dilation(o, structure=st) for o in open_])
         sel = ins.copy()
         sel[ins] = near[nf[ins], ni[ins], nj[ins]]
+        nar = np.ones(len(r), bool)
+        if getattr(self, "_mix", False):
+            # mixed look: which of these nodes the narrow look (1 cell) would have found too
+            n1 = np.stack([ndimage.binary_dilation(o, structure=np.ones((3, 3), bool)) for o in open_])
+            nar[ins] = n1[nf[ins], ni[ins], nj[ins]]
         gc = getattr(self, "goal_clear", 0.0)
         if gc > 0 and not b.clues:
             # no goal at a wall's foot, and no share of the open space for one: stray nodes along a wall (sparse returns,
@@ -258,7 +274,7 @@ class VoxelPlanner:
                 e = _nd.distance_transform_edt(sub != OCC) * CELL
                 clr_n[nf[k] == f] = e[ni[kk] - max(i0, 0), nj[kk] - max(j0, 0)]
             sel[k[clr_n < gc]] = False
-        r, nf, ni, nj, p = r[sel], nf[sel], ni[sel], nj[sel], p[sel]
+        r, nf, ni, nj, p, nar = r[sel], nf[sel], ni[sel], nj[sel], p[sel], nar[sel]
         if len(r) == 0:
             return None
         key = (nf * 10 ** 8 + (ni // 5) * 10 ** 4 + nj // 5).astype(np.int64)
@@ -307,7 +323,8 @@ class VoxelPlanner:
         dist, own = multi_source(g, idx[cf, ci, cj], directed=False)
         own = own.reshape(F, H, W)
         own[~ow] = -1
-        return dict(node=r[c], floor=cf, xyz=p[c], own=own, ws=ws, rc=(ni[c], nj[c]), dist=dist.reshape(F, H, W))
+        return dict(node=r[c], floor=cf, xyz=p[c], own=own, ws=ws, rc=(ni[c], nj[c]), dist=dist.reshape(F, H, W),
+                    narrow=nar[c])
 
     def next_goal(self, pose, t):
         """-> (goal xyz or None, path [M, 3]). Keeps excluding goals the robot reached without resolving them.
@@ -316,8 +333,22 @@ class VoxelPlanner:
         glossy corridor the last nodes ended 0.8 m short of the open cells ('exploration complete' at 11 m, run-3 bag B
         replay); a wide band all the time walked 30-80 % more in the basement-map sim (goals beside seen space)."""
         g0 = self.goal
-        g, path = self._next_goal(pose, t)
         far, fr = getattr(self, "frontier_far", 0.0), getattr(self, "frontier_r", 0.0)
+        if getattr(self, "mix_gain", 0) > 0 and far > fr:
+            # narrow and wide in one look (12-22 basement replay): the glossy corridor ahead shows only to the wide look
+            # (its seen floor ends ~1 m short of the open space), and the narrow look found some side pocket nearly
+            # every time, so the wide look never ran and the robot went sideways and back. A cluster only the wide
+            # look finds must own mix_gain open cells: a corridor or a room, not the space beside seen floor
+            self.frontier_r, self._mix = far, True
+            try:
+                g, path = self._next_goal(pose, t)
+            finally:
+                self.frontier_r, self._mix = fr, False
+            if g is not None and self.info.get("wide"):
+                if not any(np.linalg.norm(np.subtract(g[:2], q[:2])) < 0.5 for q in self.wide_goals):
+                    self.wide_goals = (self.wide_goals + [tuple(g)])[-200:]
+            return g, path
+        g, path = self._next_goal(pose, t)
         if g is None and far > fr:
             # the narrow look cleared self.goal: give it back, or the wide look never holds the goal it chose last time
             # and picks afresh every plan (NX 12-22 basement: wide almost always on, goal north-south-north in 2 s)
@@ -457,6 +488,12 @@ class VoxelPlanner:
         mg = getattr(self, "min_gain", 0)
         n_small = sum(1 for k in cl if k["G"] < mg and k["Ec"] <= 1e-6)
         cl = [k for k in cl if k["G"] >= mg or k["Ec"] > 1e-6]
+        if getattr(self, "_mix", False):
+            mixg = self.mix_gain
+            for k in cl:
+                k["nar"] = bool(np.any(c["narrow"][k["m"]]))
+            n_small += sum(1 for k in cl if not k["nar"] and k["G"] < mixg and k["Ec"] <= 1e-6)
+            cl = [k for k in cl if k["nar"] or k["G"] >= mixg or k["Ec"] > 1e-6]
         rg = getattr(self, "rel_gain", 0.0)
         if rg > 0 and cl:
             # biggest open space first: a small pocket beside the way is walked past (and marked explored) on the way,
@@ -501,7 +538,17 @@ class VoxelPlanner:
         nv = np.hypot(v[:, 0], v[:, 1])
         turn = np.arccos(np.clip((v @ np.array([math.cos(pose[3]), math.sin(pose[3])])) / np.maximum(nv, 1e-6), -1, 1))
         start = start + self.turn_s * turn * (nv > 1e-6)
-        if len(reps) > 1:
+        if len(reps) > 1 and getattr(self, "plain_rate", False) and not b.clues and not any(k["Ec"] > 1e-6 for k in cl):
+            # plain exploration: the best gain per time (gain / (walk + turn + t0)), not a tour. The tour minimising the
+            # gain-weighted arrival times took the small pocket beside the way first ('pick it up on the way'), which on
+            # a corridor is the sideways and back walking of 12-22 (replay: pocket E 0.12 before the corridor ahead 0.38)
+            rate = w / (start + self.t0)
+            seq = [int(np.argmax(rate))] + [j for j in np.argsort(-rate) if j != int(np.argmax(rate))]
+            cost = float(start[seq[0]])
+            hk = [j for j, k in enumerate(cl) if k is held]
+            if hk and hk[0] != seq[0] and rate[hk[0]] >= self.keep * rate[seq[0]]:
+                seq = [hk[0]] + [j for j in seq if j != hk[0]]                 # keep the goal unless 1/keep x better
+        elif len(reps) > 1:
             T = dijkstra(L.G, directed=True, indices=c["node"][reps])[:, c["node"][reps]]
             T[~np.isfinite(T)] = 1e4
             T += (c["floor"][reps][:, None] != c["floor"][reps][None]) * self.band_s
@@ -530,6 +577,8 @@ class VoxelPlanner:
         self.goal = self.path[-1]
         self.info = dict(n_cand=n, E=w[seq], G=np.array([cl[j]["G"] for j in seq]), order=c["xyz"][reps[seq]],
                          floor=here, cost=cost, time=float(d[g]))
+        if getattr(self, "_mix", False) and not cl[seq[0]].get("nar", True):
+            self.info["wide"] = True
         return self.goal, self.path
 
     def path_to(self, pose, xyz):
@@ -653,7 +702,10 @@ class VoxelPlanner:
         # a goal only the wide look found counts as arrive_dead arrivals: stood there once and still open, it is a spot
         # the camera cannot clear (basement-map sim: 50 m trips between leftovers at both ends after full coverage)
         wide = any(np.linalg.norm(np.subtract(goal[:2], q[:2])) < 0.5 for q in self.wide_goals)
-        self.arrivals += [tuple(goal)] * (max(self.arrive_dead, 1) if wide else 1)
+        # not with the mixed look: wide goals are most goals there (the end of the glossy floor seen), and one arrival
+        # at each blacklisted the corridor ahead within 1 m for good (12-22 replay: 9 of 13 frontier nodes skipped)
+        mix = getattr(self, "mix_gain", 0) > 0
+        self.arrivals += [tuple(goal)] * (max(self.arrive_dead, 1) if wide and not mix else 1)
         if wide or getattr(self, "exhaust_all", False):
             # only after the wide look (the frontier beside the walked nodes is used up): with every goal it cost sim box
             # worlds 0.78 -> 0.73 (unknown floor the robot would have seen from the next goal anyway)
