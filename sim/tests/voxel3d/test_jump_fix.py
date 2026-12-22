@@ -54,11 +54,12 @@ def test_gap_jump_is_taken_out():
     assert any("SLAM jumped" in s for s in said)
 
 
-def test_gap_jump_with_yaw():
+def test_yaw_is_left_to_slam():
+    """a translation jump is taken out, the yaw is not touched (late first message while turning looked like 20 deg)"""
     ns, said = node_fns()
-    got, true = walk(ns, jump=(0.5, 1.0, 0.0), djaw=0.3)
+    got, true = walk(ns, jump=(1.0, 1.0, 0.0), wz=0.3)
+    assert ns["S"]["C"][3] == 0
     assert math.hypot(got[0] - true[0], got[1] - true[1]) < 0.05
-    assert abs(ns["S"]["C"][3] + 0.3) < 0.01
 
 
 def test_gap_without_jump_changes_nothing():
