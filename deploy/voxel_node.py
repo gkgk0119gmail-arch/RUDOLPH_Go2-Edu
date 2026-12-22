@@ -139,8 +139,9 @@ ap.add_argument("--mix_gain", type=int, default=0, help="narrow and wide look to
                 "basement-map sim (glossy, fade 1.5-3.5 m) cov at 100 m walked 0.64 with it (+front_band) vs 0.75 without")
 ap.add_argument("--front_band", type=float, default=0.0, help="open space reaches on through unknown cells this far "
                 "for finding frontier nodes [m] (0 = off; 2.0 went with --mix_gain 40, see there)")
-ap.add_argument("--plain_rate", type=int, default=1, help="without clues: go to the best gain per time, not the "
-                "gain-weighted tour (0 = old: small pockets beside the way first, sideways and back on a corridor)")
+ap.add_argument("--plain_rate", type=int, default=0, help="without clues: go to the best gain per time, not the "
+                "gain-weighted tour (0 = tour). Off since 12-23: basement-map sim final coverage 0.83 (4 seeds) vs 0.95 "
+                "with the tour (8 seeds); --rel_gain already leaves the small pockets beside the corridor for later")
 ap.add_argument("--goal_clear", type=float, default=0.3, help="no goal nearer a wall than this [m] (0 = old): stray "
                 "nodes at a wall's foot drew the robot to the wall")
 ap.add_argument("--centre_s", type=float, default=3.0, help="a cluster's goal is its node furthest from walls among those "
