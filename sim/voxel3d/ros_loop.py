@@ -176,6 +176,8 @@ def main():
     ap.add_argument("--glossy", type=float, default=0.0,
                     help="glossy floor (NX 12-21 basement): this share of beams that meet the floor at < 15 deg reflect "
                          "(the return lies below the floor, mirror image) or are lost; 0 = matte")
+    ap.add_argument("--floor_fade", type=float, nargs=2, default=None, metavar=("A", "B"),
+                    help="depth camera floor returns fade out between A and B m (NX 12-22 glossy basement: 1.5 3.5)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--chairs", type=int, default=8)
     ap.add_argument("--pcd", default="", help="a real saved map stem (.pcd + _poses.txt) instead of a box world")
@@ -387,6 +389,12 @@ def main():
                 pw = o + dr[ok] * th[ok, None]
                 if args.glossy > 0:
                     pw, _ = glossy(o, pw, rob.zf, sc_o, args.glossy, rng, max_r=6.0)
+                if args.floor_fade:
+                    # NX 12-22 basement bag: D435i floor returns median 1.3 m, 90 % within 2.5 m, none past 3.4 m
+                    a, b = args.floor_fade
+                    rr = np.hypot(pw[:, 0] - o[0], pw[:, 1] - o[1])
+                    fl = np.abs(pw[:, 2] - rob.zf) < 0.04
+                    pw = pw[~fl | (rng.random(len(pw)) < np.clip((b - rr) / (b - a), 0.0, 1.0))]
                 pb = (pw - rob.base()) @ rob.R() - IMU_IN_BASE
                 pub_dep.publish(cloud(np.c_[pb, np.zeros(len(pb))], stamp))
                 # coverage: walkable cells within 4 m in the camera's view, in line of sight

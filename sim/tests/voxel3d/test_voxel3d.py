@@ -424,6 +424,27 @@ def test_wide_frontier_only_when_nothing_is_left():
     assert g is None and seen == [0.0] and P.info["why"] == "none at 0.0"
 
 
+def test_wide_look_still_holds_the_goal_it_chose():
+    """The narrow look clears self.goal when it finds nothing; the wide look must see the goal it chose last time, or the
+    40 % keep rule never applies and the goal flips every plan (NX 12-22 basement: north-south-north in 2 s)."""
+    P = VoxelPlanner(Belief3D((2, 3), 0.0))
+    P.frontier_r, P.frontier_far = 0.0, 1.0
+    held = []
+
+    def fake(pose, t, _again=False):
+        P.info = {}
+        if P.frontier_r < 1.0:
+            P.goal = None                                            # what the real narrow look does on 'no candidates'
+            return None, []
+        held.append(P.goal)
+        P.goal = (5.0, 3.0, 0.0)
+        return P.goal, [(2.0, 3.0, 0.0), P.goal]
+    P._next_goal = fake
+    P.next_goal((2.0, 3.0, 0.0, 0.0), 0.0)
+    P.next_goal((2.5, 3.0, 0.0, 0.0), 1.0)
+    assert held == [None, (5.0, 3.0, 0.0)]
+
+
 def test_unknown_cells_left_after_standing_there_are_done():
     """Stood at a goal and the unknown cells around it stayed unknown 2 s later: they are done for good, and only those
     (known floor the camera has not looked at stays open)."""

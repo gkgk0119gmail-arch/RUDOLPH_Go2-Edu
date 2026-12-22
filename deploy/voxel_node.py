@@ -128,8 +128,10 @@ ap.add_argument("--frontier_r", type=float, default=0.0, help="a node within thi
 ap.add_argument("--frontier_far", type=float, default=1.0,
                 help="nothing within frontier_r of open space: look again with this before 'exploration complete' [m]")
 ap.add_argument("--far_gain", type=int, default=0, help="a frontier_far goal must own this many open cells")
-ap.add_argument("--exhaust_r", type=float, default=4.0,
-                help="stood at a goal: unknown cells in sight this close, still unknown 2 s later, are done [m] (0 = off)")
+ap.add_argument("--exhaust_r", type=float, default=0.0,
+                help="stood at a goal: unknown cells in sight this close, still unknown 2 s later, are done [m] (0 = off). "
+                     "Off: on the glossy basement floor the D435i sees floor only ~2.5 m ahead, and 4 m wiped the corridor "
+                     "ahead every 2 m: 'exploration complete' 12 m into a 50 m corridor (NX 12-22). Sim void rooms: 4")
 ap.add_argument("--stall_m", type=float, default=30.0,
                 help="the last this many metres walked looked at fewer than --stall_cells new cells: exploration complete "
                      "(0 = off; no clues only)")
@@ -741,6 +743,12 @@ def stall_check(pose, wide):
     floor returns) at both ends of the 58 m corridor; real dark or glossy floors behind a door do the same.
     -> (new cells,) once when it fires, else None. (called under lock)"""
     if args.stall_m <= 0 or S.get("stalled") or P.b.clues or S.get("homing"):
+        return None
+    if P.failed:
+        # a goal given up for a while (a person in the corridor, a wedge) hides whatever lies behind it, so the walking
+        # meanwhile shows nothing new by construction: count afresh once it is back (sim 12-22: 'complete' at 0.33
+        # coverage while the whole corridor was skipped for 180 s)
+        S["stall_h"] = None
         return None
     lp = S.get("stall_lp")
     S["stall_lp"] = (pose[0], pose[1])

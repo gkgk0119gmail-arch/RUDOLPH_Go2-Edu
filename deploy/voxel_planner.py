@@ -294,9 +294,13 @@ class VoxelPlanner:
         Nothing within frontier_r of open space: look again with frontier_far before saying nothing is left. On the real
         glossy corridor the last nodes ended 0.8 m short of the open cells ('exploration complete' at 11 m, run-3 bag B
         replay); a wide band all the time walked 30-80 % more in the basement-map sim (goals beside seen space)."""
+        g0 = self.goal
         g, path = self._next_goal(pose, t)
         far, fr = getattr(self, "frontier_far", 0.0), getattr(self, "frontier_r", 0.0)
         if g is None and far > fr:
+            # the narrow look cleared self.goal: give it back, or the wide look never holds the goal it chose last time
+            # and picks afresh every plan (NX 12-22 basement: wide almost always on, goal north-south-north in 2 s)
+            self.goal = g0
             why, mg = self.info.get("why", ""), getattr(self, "min_gain", 0)
             # wide: only a big open area (a corridor the band hid) is worth it; small leftovers at both ends of a long
             # corridor made it walk 50 m back and forth after full coverage (basement-map sim, 157 -> 330 m walked)
